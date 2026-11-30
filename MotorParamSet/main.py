@@ -9,7 +9,7 @@ if not __package__:
 
 from PyQt5 import QtWidgets
 
-from CanConfig import create_raw_can_bus
+from dmarm.canfd.CanConfig import create_raw_can_bus
 from MotorParamSet.dialog import MotorParamDialog
 
 

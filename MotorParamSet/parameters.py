@@ -3,9 +3,9 @@
 from math import isfinite
 from struct import pack, unpack
 
-from DMMotor import MODE_REGISTER, Read, RegisterReply
-from USBCANFD import uninterrupted
-from zlgcan import ZlgError
+from dmarm.canfd.DMMotor import MODE_REGISTER, Read, RegisterReply
+from dmarm.canfd.USBCANFD import uninterrupted
+from dmarm.canfd.zlgcan import ZlgError
 
 
 FIELDS = {21: "Pmax", 22: "Vmax", 23: "Tmax", 24: "IBW", 25: "KPASR",

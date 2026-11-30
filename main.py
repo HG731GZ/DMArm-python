@@ -6,20 +6,22 @@ import sys
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from ArmController import ArmController
-from FrictionCompensation import FrictionCompensation, FrictionSettings
-from FrictionDialog import FrictionDialog
-from FreeSpacePredictor import FreeSpaceParameters
-from Robot_UR import ArmModel, Robot_UR
-from ui_Form1 import Ui_Form1
-from ui_ZeroDialog import Ui_ZeroDialog
-from CanWorker import ALL, JOINTS, CanWorker
-from CanConfig import (CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S, PROJECT_DIR,
-                       QUERY_TIMEOUT_S, create_raw_can_bus)
-from DMMotor import MotorVelocityCorrection
-from TeleopLog import TeleopLog
-from TeleopPublisher import TeleopPublisher
-from UdpClass import UdpClass
+from dmarm import PROJECT_DIR
+from dmarm.canfd.CanConfig import (
+    CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S, QUERY_TIMEOUT_S, create_raw_can_bus,
+)
+from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker
+from dmarm.canfd.DMMotor import MotorVelocityCorrection
+from dmarm.control.ArmController import ArmController
+from dmarm.control.FreeSpacePredictor import FreeSpaceParameters
+from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSettings
+from dmarm.control.Robot_UR import ArmModel, Robot_UR
+from dmarm.teleop.TeleopLog import TeleopLog
+from dmarm.teleop.TeleopPublisher import TeleopPublisher
+from dmarm.teleop.UdpClass import UdpClass
+from dmarm.ui.FrictionDialog import FrictionDialog
+from dmarm.ui.ui_Form1 import Ui_Form1
+from dmarm.ui.ui_ZeroDialog import Ui_ZeroDialog
 
 CANFD_USE_TX_QUEUE = True  # CAN FD 周期发送方式，True 为队列发送，False 为直接批发
 UDP_LOCAL_IP = "192.168.1.5"  # 主端监听地址
@@ -41,9 +43,9 @@ GRAVITY_AXES = (True, True, True, True, True, True)
 GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 电机侧重力矩倍率，无单位
 
 VELOCITY_CALIBRATION_ENABLED = True  # 六轴实测速度校准开关，True 应用零偏和死区，False 使用中心码直接换算值
-VELOCITY_CALIBRATION_PATH = PROJECT_DIR / "velocity_calibration.json"  # 静止标定脚本写入，主端打开 CAN 时读取
+VELOCITY_CALIBRATION_PATH = PROJECT_DIR / "config" / "velocity_calibration.json"  # 静止标定脚本写入，主端打开 CAN 时读取
 
-FRICTION_CONFIG_PATH = PROJECT_DIR / "friction_params.json"  # 调参窗口实时保存六轴参数，速度用 rad/s
+FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 调参窗口实时保存六轴参数，速度用 rad/s
 FRICTION_DIRECTION_WINDOW_S = 0.08  # 低速助力判向使用的实测位置时间窗，单位 s
 FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 确认运动方向的最小净位移，约两个位置码，单位 rad
 FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m

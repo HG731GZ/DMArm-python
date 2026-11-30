@@ -4,9 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PyQt5 import QtCore, QtWidgets
 
-from CanProcess import CanProcessLost
-from DMMotor import MODE_REGISTER
-from zlgcan import ZlgError
+from dmarm.canfd.CanProcess import CanProcessLost
+from dmarm.canfd.DMMotor import MODE_REGISTER
+from dmarm.canfd.zlgcan import ZlgError
 from .parameters import BAUD_RATES, FIELDS, MotorParamSet, parse_field
 from .ui_MotorParamDialog import Ui_MotorParamDialog
 

@@ -1,4 +1,4 @@
-# 本文件由 MotorParamDialog.ui 自动生成；修改界面后请运行 generate_ui.py。
+# 本文件由 MotorParamDialog.ui 自动生成，修改界面后请在项目根目录运行 python tools/generate_ui.py。
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 

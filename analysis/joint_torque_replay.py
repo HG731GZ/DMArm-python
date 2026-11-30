@@ -12,7 +12,7 @@ import pandas as pd
 from joint_torque_figures import make_figures
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from FreeSpacePredictor import FreeSpaceParameters, FreeSpacePredictor
+from dmarm.control.FreeSpacePredictor import FreeSpaceParameters, FreeSpacePredictor
 
 ROOT = Path(__file__).resolve().parents[1]
 LOGS = ROOT / "logs"

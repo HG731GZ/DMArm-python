@@ -15,13 +15,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 import main as settings
-from ArmController import ArmController
-from DMMotor import Feedback
-from FreeSpacePredictor import FreeSpaceParameters
-from Robot_UR import ArmModel, Robot_UR
-from TeleopLog import CSV_COLUMNS, TIMING_COLUMNS, TeleopSample
-from UdpClass import MasterCommand, SlaveFrame
-from UdpProtocol import FeedbackTiming, master_payload
+from dmarm.canfd.DMMotor import Feedback
+from dmarm.control.ArmController import ArmController
+from dmarm.control.FreeSpacePredictor import FreeSpaceParameters
+from dmarm.control.Robot_UR import ArmModel, Robot_UR
+from dmarm.teleop.TeleopLog import CSV_COLUMNS, TIMING_COLUMNS, TeleopSample
+from dmarm.teleop.UdpClass import MasterCommand, SlaveFrame
+from dmarm.teleop.UdpProtocol import FeedbackTiming, master_payload
 
 
 def main():
