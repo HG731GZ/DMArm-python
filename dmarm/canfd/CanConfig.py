@@ -7,8 +7,7 @@ from .USBCANFD import USBCANFD
 
 CANFD_DEVICE_INDEX = 0  # ZLG 设备索引，从 0 起
 CANFD_CHANNEL_INDEX = 0  # CAN FD 通道索引，从 0 起
-ZLG_SDK_DIR_WIN = PROJECT_DIR / "vendor" / "zlgcan_x64"  # 包含 DLL 和 kerneldlls 的厂商目录
-ZLG_SDK_DIR_LINUX = PROJECT_DIR / "vendor" / "zlgcan_linux_x64"  # Linux x86_64 的厂商运行库目录
+ZLG_SDK_DIR = PROJECT_DIR / "vendor" / "zlgcan_x64"  # 包含 Windows x64 DLL 和 kerneldlls 的厂商目录
 QUERY_TIMEOUT_S = 0.5  # 单条查询等待应答的时限，单位 s
 CAN_CYCLE_DELAY_S = 0  # 本轮 CAN FD 反馈收齐后到下一轮的等待时间，单位 s；0 表示立即继续
 CAN_COMMAND_MAX_AGE_S = 0.50  # 从控制所用六轴反馈起算的指令有效期，单位 s；超龄由 CAN 进程逐轴失能并回读
@@ -18,6 +17,6 @@ MOTOR_OUTPUT_TORQUE_LIMIT_NM = tuple(0.95 * LIMITS[model][2] for model in MOTOR_
 
 
 def create_raw_can_bus():
-    device = USBCANFD(ZLG_SDK_DIR_WIN, ZLG_SDK_DIR_LINUX, CANFD_DEVICE_INDEX, CANFD_CHANNEL_INDEX,
+    device = USBCANFD(ZLG_SDK_DIR, CANFD_DEVICE_INDEX, CANFD_CHANNEL_INDEX,
                       QUERY_TIMEOUT_S, joint_torque_limits=MOTOR_OUTPUT_TORQUE_LIMIT_NM)
     return CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S)

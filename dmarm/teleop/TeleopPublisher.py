@@ -1,10 +1,10 @@
 """按独立节拍发布主端 UDP 指令并采样日志，界面只切换操作状态。"""
 
-from contextlib import ExitStack
-import sys
+from contextlib import closing
 from threading import Condition, Thread
 from time import perf_counter
 
+from dmarm.WinCycleTimer import WinCycleTimer
 from dmarm.control.Robot_UR import Robot_UR
 from .UdpClass import next_deadline
 from .UdpProtocol import master_payload
@@ -130,12 +130,9 @@ class TeleopPublisher(Thread):
                 self.logger.record(state, packet, frame)
 
     def run(self):
-        with ExitStack() as resources:
+        with closing(WinCycleTimer()) as timer:
             with self.cv:
-                if sys.platform == "win32":
-                    from dmarm.WinCycleTimer import WinCycleTimer
-                    self.timer = WinCycleTimer()
-                    resources.callback(self.timer.close)
+                self.timer = timer
             try:
                 deadline = perf_counter()
                 while True:
@@ -146,11 +143,8 @@ class TeleopPublisher(Thread):
                         if self.closing:
                             return
                         remaining = deadline - perf_counter()
-                        if remaining > 0 and self.timer is None:
-                            self.cv.wait(remaining)
-                            continue
                     if remaining > 0:
-                        self.timer.wait_until(deadline)
+                        timer.wait_until(deadline)
                         continue
                     self.tick()
                     # 按原定时轴进入下一个未来节拍，迟到时跳过错过的时隙。

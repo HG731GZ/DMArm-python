@@ -1,7 +1,5 @@
-"""两个平台共用的 CAN FD 接收记录与 SDK 返回值约定。"""
+"""ZLG CAN FD 接收记录、SDK 函数绑定和返回值检查。"""
 
-import ctypes as C
-import sys
 from typing import NamedTuple
 
 DEVICE_TYPE = 43  # USBCANFD-100U-mini
@@ -44,24 +42,6 @@ class ReceivedFD(NamedTuple):
                 f"BRS={int(self.brs)}  长度={len(self.data)}  {self.data.hex(' ').upper()}")
 
 
-# 板卡信息的字段顺序相同，Linux 按 1 字节紧排，Windows 使用原生对齐。
-BOARD_FIELDS = [
-    ("hardware", C.c_uint16), ("firmware", C.c_uint16), ("driver", C.c_uint16),
-    ("api", C.c_uint16), ("irq", C.c_uint16), ("channels", C.c_uint8),
-    ("serial", C.c_char * 20), ("model", C.c_char * 40), ("reserved", C.c_uint16 * 4),
-]
-
-
 def board_description(info):
     return (f"{info.model.decode('ascii')} · SN {info.serial.decode('ascii')} · "
             f"固件 0x{info.firmware:04X} · 接口 0x{info.api:04X}")
-
-
-def load_backend(windows_dir, linux_dir, device, channel, resources):
-    if sys.platform == "win32":
-        from .zlgcan_win import WindowsCANFD
-        return WindowsCANFD(windows_dir, device, channel, resources)
-    if sys.platform == "linux":
-        from .zlgcan_linux import LinuxCANFD
-        return LinuxCANFD(linux_dir, device, channel)
-    raise ZlgError(f"此平台未配置 ZLG SDK：{sys.platform}")

@@ -105,7 +105,7 @@ class UdpClass(Thread):
                 continue
             except OSError as error:
                 # Windows 将对端尚未绑定端口产生的 ICMP 通知交给下一次 UDP 接收。
-                if getattr(error, "winerror", None) == 10054:
+                if error.winerror == 10054:
                     continue
                 self.error = f"UDP 接收失败：{error}"
                 return

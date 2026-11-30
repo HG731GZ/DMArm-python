@@ -5,10 +5,10 @@ from math import isfinite
 from multiprocessing import get_context
 from multiprocessing.connection import wait
 from struct import Struct
-import sys
-from time import perf_counter, sleep
+from time import perf_counter
 from typing import NamedTuple
 
+from dmarm.WinCycleTimer import WinCycleTimer
 from .DMMotor import Feedback, MODE_NAMES, Read
 from .USBCANFD import DisableResult, OperationInterrupted
 from .zlgcan import ZlgError
@@ -312,13 +312,10 @@ class CanSession:
                         needs_reply = False
                 self.check_cycle("周期调度时")
                 now = perf_counter()
-                if now < self.next_send:
+                if timer is not None and now < self.next_send:
                     # 正轮间隔也能在 1 ms 内响应停发代次变化。
                     until = min(self.next_send, self.guard_until, now + .001)
-                    if timer is not None:
-                        timer.wait_until(until)
-                    else:
-                        sleep(max(0., until - now))
+                    timer.wait_until(until)
                     continue
                 with_tool = self.exchange_cycle()
                 image = self.image()
@@ -344,8 +341,7 @@ def run_can(bus, connection, epoch, latest, delay, tool_interval, max_age):
     try:
         with ExitStack() as resources:
             timer = None
-            if sys.platform == "win32" and delay > 0:
-                from dmarm.WinCycleTimer import WinCycleTimer
+            if delay > 0:
                 timer = WinCycleTimer()
                 resources.callback(timer.close)
             session.loop(timer)
@@ -378,7 +374,7 @@ class CanProcessBus:
         self.command_max_age = command_max_age
         self.context = get_context("spawn")
         self.latest = LatestFeedback(self.context)
-        # 仅界面在命令锁内递增；两个 x64 后端以对齐的 32 位读写传递中断代次。
+        # 界面在命令锁内递增中断代次，CAN 进程通过对齐的 32 位共享值读取。
         self.epoch = self.context.RawValue("I", 0)
         self.generation = self.sequence = self.applied = 0
         self.submitted = self.confirmed = None

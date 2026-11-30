@@ -6,7 +6,8 @@ from time import monotonic, perf_counter
 from typing import NamedTuple
 
 from .DMMotor import DMMotor, MODE_REGISTER, MOTOR_MODELS, PARAM_ID, Read, RegisterReply
-from .zlgcan import RX_BATCH, ZlgError, load_backend
+from .zlgcan import RX_BATCH, ZlgError
+from .zlgcan_win import WindowsCANFD
 
 
 class OperationInterrupted(Exception):
@@ -25,9 +26,9 @@ class DisableResult(NamedTuple):
 
 
 class USBCANFD:
-    def __init__(self, windows_dir, linux_dir, device_index, channel_index, query_timeout=0.5,
+    def __init__(self, sdk_dir, device_index, channel_index, query_timeout=0.5,
                  *, joint_torque_limits):
-        self.connection = (windows_dir, linux_dir, device_index, channel_index)
+        self.connection = (sdk_dir, device_index, channel_index)
         self.timeout = query_timeout
         self.resources = ExitStack()
         self.backend = None
@@ -40,7 +41,7 @@ class USBCANFD:
 
     def open(self, listen_only=True):
         with ExitStack() as resources:
-            backend = load_backend(*self.connection, resources)
+            backend = WindowsCANFD(*self.connection, resources)
             backend.open_device()
             self.backend = backend
             self.resources = resources.pop_all()

@@ -5,19 +5,20 @@ from contextlib import ExitStack
 from math import isfinite
 from pathlib import Path
 import sys
-from time import perf_counter, sleep
+from time import perf_counter
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dmarm import PROJECT_DIR
+from dmarm.WinCycleTimer import WinCycleTimer
 from dmarm.teleop.UdpClass import UdpClass, next_deadline
 from dmarm.teleop.UdpProtocol import MASTER, NETWORK_ONLY
 
 
 LOCAL_IP = "192.168.1.5"  # Windows 主端有线网卡的 IPv4 地址
 LOCAL_PORT = 6005  # 主端绑定的 UDP 端口
-PEER_IP = "192.168.1.14"  # Ubuntu 从端有线网卡的 IPv4 地址
+PEER_IP = "192.168.1.14"  # 从端有线网卡的 IPv4 地址
 PEER_PORT = 5005  # 从端绑定的 UDP 端口
 SEND_PERIOD_MS = 5  # 诊断帧发送间隔，单位 ms
 CAPTURE_SECONDS = 120  # 单轮采集时长，单位 s
@@ -41,11 +42,8 @@ def main():
     payload = bytes(MASTER.size)
     try:
         with ExitStack() as resources:
-            timer = None
-            if sys.platform == "win32":
-                from dmarm.WinCycleTimer import WinCycleTimer
-                timer = WinCycleTimer()
-                resources.callback(timer.close)
+            timer = WinCycleTimer()
+            resources.callback(timer.close)
             link = UdpClass((args.local_ip, args.local_port), (args.peer_ip, args.peer_port), timeout=0,
                             command_history_s=0, directory=args.output, kind=NETWORK_ONLY)
             link.start()
@@ -56,10 +54,7 @@ def main():
             end = deadline + args.seconds
             try:
                 while deadline < end and not (link.error or link.log.error):
-                    if timer:
-                        timer.wait_until(deadline)
-                    else:
-                        sleep(max(0, deadline - perf_counter()))
+                    timer.wait_until(deadline)
                     if perf_counter() >= end:
                         break
                     link.send(payload, session)

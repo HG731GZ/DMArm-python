@@ -4,7 +4,7 @@ import ctypes as C
 import os
 
 from .zlgcan import (
-    BOARD_FIELDS, DEVICE_TYPE, RX_BATCH, TYPE_CANFD, ReceivedFD, ZlgError,
+    DEVICE_TYPE, RX_BATCH, TYPE_CANFD, ReceivedFD, ZlgError,
     bind, board_description, check, frame_count,
 )
 
@@ -14,7 +14,11 @@ CUSTOM_TIMING = b"1.0Mbps(75%),5.0Mbps(75%),(60,00000E2B,00800001)"
 
 
 class BoardInfo(C.Structure):
-    _fields_ = BOARD_FIELDS
+    _fields_ = [
+        ("hardware", U16), ("firmware", U16), ("driver", U16),
+        ("api", U16), ("irq", U16), ("channels", U8),
+        ("serial", C.c_char * 20), ("model", C.c_char * 40), ("reserved", U16 * 4),
+    ]
 
 
 class FDInit(C.Structure):
