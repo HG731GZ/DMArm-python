@@ -202,24 +202,16 @@ class CanWorker(Thread):
                 raise OperationInterrupted()
 
     def mode(self, node, check=None):
-        value = self.bus.read(node, Read.MODE, check or self.checkpoint, self.log)
-        if value not in (1, 2, 3, 4):
-            raise ZlgError(f"ID {node} 模式寄存器值 {value} 未识别")
-        return value
+        return self.bus.read_mode(node, check or self.checkpoint, self.log)
 
     def status(self, node, check=None, verbose=True):
         return self.bus.read(node, Read.STATUS, check or self.checkpoint, self.log if verbose else None)
 
     def special(self, node, code, check=None):
-        data = bytes([0xFF] * 7 + [code])
-        self.bus.exchange([(self.bus.motors[node].command_id, data)], {node: Read.STATUS},
-                          check or self.checkpoint, self.log)
+        self.bus.special(node, code, check or self.checkpoint, self.log)
 
     def require_off(self, node):
-        fb = self.status(node)
-        if fb.status != 0:
-            raise ZlgError(f"ID {node} 当前为 {fb.status_text}，操作要求失能")
-        return fb
+        return self.bus.require_off(node, self.checkpoint, self.log)
 
     def disable(self, nodes):
         """即使某轴失联，也给其余目标逐台发失能。仅状态回读 0 才销账。"""
@@ -256,6 +248,12 @@ class CanWorker(Thread):
     def enable(self, nodes):
         if self.owned or self.uncertain or not self.coherent or not set(nodes) <= self.verified:
             raise ZlgError("请先完成目标轴失能确认和模式核对")
+        # 单电机调参后，先核对全部目标的模式和量程，再给第一台发使能。
+        for node in nodes:
+            mode = self.bus.motors[node].mode
+            if mode not in (1, 2) and not (node == 7 and mode == 4):
+                raise ZlgError(f"ID {node} 的当前模式不支持主端控制，请先切换模式")
+            self.bus.read_limits(node, self.checkpoint)
         for node in nodes:
             self.special(node, 0xFB)
             self.clear_motor_command(node)
@@ -735,6 +733,7 @@ class CanWorker(Thread):
                 try:
                     if node != 1:
                         self.mode(node)
+                    self.bus.read_limits(node, self.checkpoint)
                     status = self.status(node).status
                     if status == 0:
                         self.verified.add(node)

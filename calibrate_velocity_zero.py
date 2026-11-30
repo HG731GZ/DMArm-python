@@ -54,6 +54,7 @@ def prepare_mit(bus):
         mode = bus.read(node, Read.MODE, uninterrupted)
         if mode not in MODE_NAMES:
             raise ZlgError(f"J{node} 模式寄存器值 {mode} 未识别")
+        bus.read_limits(node, uninterrupted)
         feedback = bus.read(node, Read.STATUS, uninterrupted)
         if feedback.status == 1:
             enabled.append(node)

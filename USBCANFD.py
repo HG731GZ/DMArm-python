@@ -1,10 +1,11 @@
 """由收发进程独占的 CAN FD 会话、整批应答与失能确认。"""
 
 from contextlib import ExitStack
+from struct import unpack
 from time import monotonic, perf_counter
 from typing import NamedTuple
 
-from DMMotor import DMMotor, MODE_REGISTER, MOTOR_MODELS, PARAM_ID, Read
+from DMMotor import DMMotor, MODE_REGISTER, MOTOR_MODELS, PARAM_ID, Read, RegisterReply
 from zlgcan import RX_BATCH, ZlgError, load_backend
 
 
@@ -138,6 +139,15 @@ class USBCANFD:
             motor.feedback = None
         self.exchange([(PARAM_ID, kind.payload(node))], {node: kind}, checkpoint, log)
         return motor.mode if kind is Read.MODE else motor.feedback
+
+    def read_limits(self, node, checkpoint):
+        limits = tuple(unpack("<f", RegisterReply(0x33, rid).exchange(self, node, checkpoint))[0]
+                       for rid in (21, 22, 23))
+        try:
+            self.motors[node].set_limits(*limits)
+        except ValueError as error:
+            raise ZlgError(str(error)) from error
+        return limits
 
     def write_modes(self, value, nodes, continuing, checkpoint, log):
         """连续完成寄存器写入、应答核对和回读，未换模轴在两批中继续控制。"""

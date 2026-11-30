@@ -9,7 +9,7 @@ import sys
 from time import perf_counter, sleep
 from typing import NamedTuple
 
-from DMMotor import Feedback, Read
+from DMMotor import Feedback, MODE_NAMES, Read
 from USBCANFD import DisableResult, OperationInterrupted
 from zlgcan import ZlgError
 
@@ -251,6 +251,8 @@ class CanSession:
         elif op == "read":
             node, kind, verbose = args
             return bus.read(node, kind, self.check_epoch, logs.append if verbose else None)
+        elif op == "limits":
+            return bus.read_limits(args[0], self.check_epoch)
         elif op == "exchange":
             frames, expected, verbose = args
             for can_id, payload in frames:
@@ -492,6 +494,29 @@ class CanProcessBus:
     def exchange(self, frames, expected, checkpoint, log=None):
         checkpoint()
         return self.request("exchange", (frames, expected, log is not None), log)
+
+    def read_limits(self, node, checkpoint):
+        """收发进程和控制端使用同一组电机量程。"""
+        checkpoint()
+        limits = self.request("limits", (node,))
+        self.motors[node].set_limits(*limits)
+        return limits
+
+    def read_mode(self, node, checkpoint, log=None):
+        mode = self.read(node, Read.MODE, checkpoint, log)
+        if mode not in MODE_NAMES:
+            raise ZlgError(f"ID {node} 模式寄存器值 {mode} 未识别")
+        return mode
+
+    def require_off(self, node, checkpoint, log=None):
+        fb = self.read(node, Read.STATUS, checkpoint, log)
+        if fb.status != 0:
+            raise ZlgError(f"ID {node} 当前为 {fb.status_text}，操作要求失能")
+        return fb
+
+    def special(self, node, code, checkpoint, log=None):
+        data = bytes([0xFF] * 7 + [code])
+        self.exchange([(self.motors[node].command_id, data)], {node: Read.STATUS}, checkpoint, log)
 
     def cycle(self, targets, sampled_at, expires_at, wait_applied):
         self.sequence += 1

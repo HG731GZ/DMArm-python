@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>MotorParamDialog</class>
+ <widget class="QDialog" name="MotorParamDialog">
+  <property name="windowTitle"><string>单电机调参 · CAN FD</string></property>
+  <layout class="QVBoxLayout" name="mainLayout">
+   <item><layout class="QHBoxLayout" name="nodeLayout">
+    <item><widget class="QLabel" name="nodeLabel"><property name="text"><string>电机 ID</string></property></widget></item>
+    <item><widget class="QComboBox" name="nodeBox"><item><property name="text"><string>1 · J1</string></property></item>
+       <item><property name="text"><string>2 · J2</string></property></item>
+       <item><property name="text"><string>3 · J3</string></property></item>
+       <item><property name="text"><string>4 · J4</string></property></item>
+       <item><property name="text"><string>5 · J5</string></property></item>
+       <item><property name="text"><string>6 · J6</string></property></item>
+       <item><property name="text"><string>7 · 夹钳</string></property></item></widget></item>
+    <item><widget class="QPushButton" name="readButton"><property name="text"><string>读取参数</string></property></widget></item>
+   </layout></item>
+   <item><layout class="QHBoxLayout" name="parametersLayout">
+    <item><widget class="QGroupBox" name="settingsGroup"><property name="title"><string>可写参数</string></property>
+     <layout class="QFormLayout" name="settingsGroupLayout">
+      <item row="0" column="0"><widget class="QLabel" name="modeLabel"><property name="text"><string>控制模式</string></property></widget></item>
+      <item row="0" column="1"><widget class="QComboBox" name="modeBox"><item><property name="text"><string>MIT</string></property></item>
+       <item><property name="text"><string>位置速度 (PV)</string></property></item>
+       <item><property name="text"><string>速度</string></property></item>
+       <item><property name="text"><string>力位混合 (PVT)</string></property></item></widget></item>
+      <item row="1" column="0"><widget class="QLabel" name="PmaxLabel"><property name="text"><string>位置量程 Pmax (rad)</string></property></widget></item>
+      <item row="1" column="1"><widget class="QLineEdit" name="Pmax"></widget></item>
+      <item row="2" column="0"><widget class="QLabel" name="VmaxLabel"><property name="text"><string>速度量程 Vmax (rad/s)</string></property></widget></item>
+      <item row="2" column="1"><widget class="QLineEdit" name="Vmax"></widget></item>
+      <item row="3" column="0"><widget class="QLabel" name="TmaxLabel"><property name="text"><string>力矩量程 Tmax (N·m)</string></property></widget></item>
+      <item row="3" column="1"><widget class="QLineEdit" name="Tmax"></widget></item>
+      <item row="4" column="0"><widget class="QLabel" name="IBWLabel"><property name="text"><string>电流带宽 IBW</string></property></widget></item>
+      <item row="4" column="1"><widget class="QLineEdit" name="IBW"></widget></item>
+      <item row="5" column="0"><widget class="QLabel" name="KPASRLabel"><property name="text"><string>速度环 KP</string></property></widget></item>
+      <item row="5" column="1"><widget class="QLineEdit" name="KPASR"></widget></item>
+      <item row="6" column="0"><widget class="QLabel" name="KIASRLabel"><property name="text"><string>速度环 KI</string></property></widget></item>
+      <item row="6" column="1"><widget class="QLineEdit" name="KIASR"></widget></item>
+      <item row="7" column="0"><widget class="QLabel" name="KPAPRLabel"><property name="text"><string>位置环 KP</string></property></widget></item>
+      <item row="7" column="1"><widget class="QLineEdit" name="KPAPR"></widget></item>
+      <item row="8" column="0"><widget class="QLabel" name="KIAPRLabel"><property name="text"><string>位置环 KI</string></property></widget></item>
+      <item row="8" column="1"><widget class="QLineEdit" name="KIAPR"></widget></item>
+     </layout>
+    </widget></item>
+    <item><widget class="QGroupBox" name="feedbackGroup"><property name="title"><string>电机回读</string></property>
+     <layout class="QFormLayout" name="feedbackGroupLayout">
+      <item row="0" column="0"><widget class="QLabel" name="baudLabel"><property name="text"><string>波特率</string></property></widget></item>
+      <item row="0" column="1"><widget class="QLineEdit" name="baud"><property name="readOnly"><bool>true</bool></property></widget></item>
+      <item row="1" column="0"><widget class="QLabel" name="accLabel"><property name="text"><string>加速度 (krad/s²)</string></property></widget></item>
+      <item row="1" column="1"><widget class="QLineEdit" name="acc"><property name="readOnly"><bool>true</bool></property></widget></item>
+      <item row="2" column="0"><widget class="QLabel" name="dccLabel"><property name="text"><string>减速度 (krad/s²)</string></property></widget></item>
+      <item row="2" column="1"><widget class="QLineEdit" name="dcc"><property name="readOnly"><bool>true</bool></property></widget></item>
+      <item row="3" column="0"><widget class="QLabel" name="positionLabel"><property name="text"><string>当前位置 (rad)</string></property></widget></item>
+      <item row="3" column="1"><widget class="QLineEdit" name="position"><property name="readOnly"><bool>true</bool></property></widget></item>
+      <item row="4" column="0"><widget class="QLabel" name="motorStatusLabel"><property name="text"><string>电机状态</string></property></widget></item>
+      <item row="4" column="1"><widget class="QLineEdit" name="motorStatus"><property name="readOnly"><bool>true</bool></property></widget></item>
+     </layout>
+    </widget></item>
+   </layout></item>
+   <item><layout class="QHBoxLayout" name="parameterActions">
+    <item><widget class="QPushButton" name="writeButton"><property name="text"><string>写入修改</string></property></widget></item><item><widget class="QPushButton" name="saveButton"><property name="text"><string>保存到电机</string></property></widget></item>
+   </layout></item>
+   <item><layout class="QHBoxLayout" name="motorActions">
+    <item><widget class="QPushButton" name="enableButton"><property name="text"><string>使能</string></property></widget></item><item><widget class="QPushButton" name="disableButton"><property name="text"><string>失能</string></property></widget></item><item><widget class="QPushButton" name="zeroButton"><property name="text"><string>当前位置设零</string></property></widget></item>
+   </layout></item>
+   <item><widget class="QLabel" name="message"><property name="text"><string>选择电机后读取参数。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>

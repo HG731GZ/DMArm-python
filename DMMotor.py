@@ -36,6 +36,22 @@ class Read(Enum):
         raise ValueError("模式写入需要目标值")
 
 
+class RegisterReply(NamedTuple):
+    """参数应答头，匹配同一节点的操作码和寄存器号。"""
+
+    opcode: int
+    register: int
+
+    @property
+    def value(self):
+        return f"寄存器 {self.register}（0x{self.opcode:02X}）"
+
+    def exchange(self, bus, node, checkpoint, data=bytes(4), log=None):
+        frame = bytes((node, 0, self.opcode, self.register)) + data
+        replies = bus.exchange([(PARAM_ID, frame)], {node: self}, checkpoint, log)
+        return replies[node, self][4:]
+
+
 class MotorVelocityCorrection(NamedTuple):
     """电机侧速度零偏与对称死区半宽，单位 rad/s。"""
 
@@ -89,21 +105,28 @@ class Feedback(NamedTuple):
 class DMMotor:
     def __init__(self, node, model, output_limit=None):
         self.node = node
-        self.max_position, self.max_velocity, self.max_torque = LIMITS[model]
         self.velocity_zero_code = 2048 if node == 7 else JOINT_VELOCITY_ZERO_CODE
         self.velocity_correction = None
         if node == 7 and output_limit is None:
-            output_limit = self.max_torque
+            output_limit = LIMITS[model][2]
         if output_limit is None or not isfinite(output_limit) or output_limit <= 0:
             raise ValueError(f"ID {node} 软件输出力矩上限须为正的有限值（N·m）")
-        self.output_limit = min(output_limit, self.max_torque)
-        self.min_torque_code = ceil(self.torque_scale(-self.output_limit))
-        self.max_torque_code = floor(self.torque_scale(self.output_limit))
-        if self.min_torque_code > self.max_torque_code:
-            raise ValueError(f"ID {node} 输出上限内没有可发送的 MIT 力矩码")
+        self.configured_output_limit = output_limit
+        self.set_limits(*LIMITS[model])
         self.mode = None
         self.feedback = None
         self.feedback_at = 0.0
+
+    def set_limits(self, position, velocity, torque):
+        """按本机寄存器量程编解码，同时保留配置的软件力矩上限。"""
+        if not all(isfinite(v) and v > 0 for v in (position, velocity, torque)):
+            raise ValueError(f"ID {self.node} 的位置、速度、力矩量程须为正的有限值")
+        self.max_position, self.max_velocity, self.max_torque = position, velocity, torque
+        self.output_limit = min(self.configured_output_limit, torque)
+        self.min_torque_code = ceil(self.torque_scale(-self.output_limit))
+        self.max_torque_code = floor(self.torque_scale(self.output_limit))
+        if self.min_torque_code > self.max_torque_code:
+            raise ValueError(f"ID {self.node} 输出上限内没有可发送的 MIT 力矩码")
 
     @property
     def mode_text(self):
@@ -136,6 +159,8 @@ class DMMotor:
         if (data[0] & 0x0F) != self.node:
             return None
         if data[0] == self.node and data[1] == 0 and data[2] in (0x33, 0x55, 0xAA):
+            if isinstance(expected, RegisterReply) and (data[2], data[3]) == expected:
+                return expected
             if expected is Read.MODE_WRITE and data[2:4] == bytes((0x55, MODE_REGISTER)):
                 return Read.MODE_WRITE
             if expected is Read.MODE and data[:4] == bytes((self.node, 0, 0x33, MODE_REGISTER)):

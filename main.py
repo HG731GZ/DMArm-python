@@ -2,7 +2,6 @@
 
 from math import degrees, isnan, pi
 from datetime import datetime
-from pathlib import Path
 import sys
 
 from PyQt5 import QtCore, QtGui, QtWidgets
@@ -15,19 +14,14 @@ from Robot_UR import ArmModel, Robot_UR
 from ui_Form1 import Ui_Form1
 from ui_ZeroDialog import Ui_ZeroDialog
 from CanWorker import ALL, JOINTS, CanWorker
-from CanProcess import CanProcessBus
-from DMMotor import LIMITS, MOTOR_MODELS, MotorVelocityCorrection
+from CanConfig import (CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S, PROJECT_DIR,
+                       QUERY_TIMEOUT_S, create_raw_can_bus)
+from DMMotor import MotorVelocityCorrection
 from TeleopLog import TeleopLog
 from TeleopPublisher import TeleopPublisher
-from USBCANFD import USBCANFD
 from UdpClass import UdpClass
 
-PROJECT_DIR = Path(__file__).resolve().parent
-CANFD_DEVICE_INDEX = 0  # ZLG 设备索引，从 0 起
-CANFD_CHANNEL_INDEX = 0  # CAN FD 通道索引，从 0 起
 CANFD_USE_TX_QUEUE = True  # CAN FD 周期发送方式，True 为队列发送，False 为直接批发
-ZLG_SDK_DIR_WIN = PROJECT_DIR / "zlgcan_x64"  # 包含 DLL 和 kerneldlls 的厂商目录
-ZLG_SDK_DIR_LINUX = PROJECT_DIR / "zlgcan_linux_x64"  # Linux x86_64 的厂商运行库目录
 UDP_LOCAL_IP = "192.168.1.5"  # 主端监听地址
 UDP_LOCAL_PORT = 6005  # 主端监听端口
 UDP_REMOTE_IP = "192.168.1.14"  # 从端目的地址
@@ -35,15 +29,11 @@ UDP_REMOTE_PORT = 5005  # 从端目的端口
 UDP_SEND_PERIOD_MS = 5  # 主端命令发送间隔，单位 ms
 UDP_TIMEOUT_S = 1.0  # 从端状态新鲜时限，单位 s；运动联调前按现场确认
 TELEOP_LOG_ENABLED = True  # 遥操作时等从端开启跟随后自动记录 CSV，设为 False 时可用按钮手动记录
-QUERY_TIMEOUT_S = 0.5  # 单条只读查询等待应答的时限，单位 s
 POSE_PERIOD_S = 0.10  # 连续读取失能姿态的轮间隔，单位 s
 UI_REFRESH_MS = 10  # 界面快照刷新间隔，单位 ms
 POSE_DISPLAY_MS = 50  # 主从姿态图、从端关节表及 UDP 统计的显示间隔，单位 ms
 ARM_MODEL_URDF = PROJECT_DIR / "ur_master_arm" / "ur_master_arm.urdf"  # 主从共用的实体模型入口
 SLAVE_MODEL_OPACITY = 0.40  # 从端模型不透明度，无量纲，0 为全透明，1 为实心
-CAN_CYCLE_DELAY_S = 0  # 本轮 CAN FD 反馈收齐后到下一轮的等待时间，单位 s；0 表示立即继续
-CAN_COMMAND_MAX_AGE_S = 0.50  # 从控制所用六轴反馈起算的指令有效期，单位 s；超龄由 CAN 进程逐轴失能并回读
-TOOL_UPDATE_CYCLES = 50  # 每隔多少轮 CAN FD 周期发送一次夹钳指令，取正整数；1 表示每轮都发
 PYTHON_SWITCH_INTERVAL_S = 0.00025  # 主进程中控制、UDP、日志和界面线程的切换间隔，单位 s
 
 # 按 J1～J6 排列，False 关闭该轴的重力分量，重启主窗生效。
@@ -78,21 +68,18 @@ FREE_SPACE_BRAKING_RAD_S2 = (8.559878, 6.437806, 6.325182, 11.855675, 11.749363,
 FREE_SPACE_DELAY_S = (0.057, 0.072, 0.074, 0.034, 0.034, 0.034)  # 含显式加减速模型的等效滞后，s
 FREE_SPACE_STEP_S = 0.0025  # 预测器固定积分步长，s；与离线回放保持一致
 
-# 六关节 MIT 指令的软件力矩上限取各自协议 T_MAX 的 95%，单位 N·m。
-MOTOR_OUTPUT_TORQUE_LIMIT_NM = tuple(0.95 * LIMITS[model][2] for model in MOTOR_MODELS[:6])
 UR_HOME_RAD = (-pi/2, -pi/2, -pi/2, -pi/2, pi/2, 0)  # DH 预设关节角，单位 rad
 PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
 
 
 def create_can_bus(*, raw_velocity=False):
     """主窗口和静止标定使用相同的设备配置和周期收发进程。"""
-    device = USBCANFD(ZLG_SDK_DIR_WIN, ZLG_SDK_DIR_LINUX, CANFD_DEVICE_INDEX, CANFD_CHANNEL_INDEX,
-                      QUERY_TIMEOUT_S, joint_torque_limits=MOTOR_OUTPUT_TORQUE_LIMIT_NM)
+    bus = create_raw_can_bus()
     if VELOCITY_CALIBRATION_ENABLED and not raw_velocity:
         corrections = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, Robot_UR.ratio)
         for node, correction in zip(JOINTS, corrections):
-            device.motors[node].velocity_correction = correction
-    return CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S)
+            bus.motors[node].velocity_correction = correction
+    return bus
 
 
 class MainWindow(QtWidgets.QMainWindow):
