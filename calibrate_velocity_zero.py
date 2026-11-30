@@ -1,0 +1,191 @@
+"""在 dmarm 环境直接运行。先支撑好主臂并释放 CAN FD 通道，再采集六轴 MIT 空指令反馈。"""
+
+import csv
+import json
+from contextlib import ExitStack
+from datetime import datetime
+from math import inf
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import NamedTuple
+
+import numpy as np
+
+from CanProcess import CAPTURED_FEEDBACK
+from CanWorker import JOINTS
+from DMMotor import JOINT_VELOCITY_ZERO_CODE, MODE_NAMES, VELOCITY_CALIBRATION_FRAME, Read
+from Robot_UR import Robot_UR
+from USBCANFD import uninterrupted
+from main import CAN_CYCLE_DELAY_S, CANFD_USE_TX_QUEUE, PROJECT_DIR, VELOCITY_CALIBRATION_PATH, create_can_bus
+from zlgcan import ZlgError
+
+
+# CAN FD 设备、发送队列、轮间隔及指令时限共用 main.py 的配置。
+SETTLE_TIME_S = 5.0  # 已持续发送空指令、预留给机械臂静置的时间，单位 s
+SAMPLE_DURATION_S = 20.0  # 静置后正式采样的时长，单位 s
+DEADBAND_PERCENTILE = 99.0  # 取去偏后绝对速度的百分位数作为对称死区半宽，单位 %
+MAX_STILL_POSITION_SPAN_RAD = 0.002  # 逐轴静止核对阈值，位置峰峰值超出时在结果中标记，单位 rad
+OUTPUT_DIR = PROJECT_DIR / "logs" / "velocity_calibration"  # 原始反馈按采集时间分目录保存
+
+
+class Sample(NamedTuple):
+    cycle: int
+    elapsed_s: float
+    joint_id: int
+    velocity_code: int
+    joint_velocity_rad_s: float
+    joint_position_rad: float
+    can_cycle: int
+
+
+def disable_joints(bus, nodes):
+    """准备换模或异常中止时逐轴失能，核对失能应答和独立状态回读。"""
+    messages = []
+    result = bus.request("disable", (set(nodes), True), messages.append)
+    if result.verified != result.nodes or result.queue_error:
+        raise ZlgError("六轴标定的失能操作未完整确认。\n" + "\n".join(messages))
+    print("已确认失能", ", ".join(f"J{node}" for node in sorted(result.nodes)))
+
+
+def prepare_mit(bus):
+    """在失能状态下将需要换模的关节切到 MIT，并核对模式回读。"""
+    enabled, switching = [], []
+    for node in JOINTS:
+        mode = bus.read(node, Read.MODE, uninterrupted)
+        if mode not in MODE_NAMES:
+            raise ZlgError(f"J{node} 模式寄存器值 {mode} 未识别")
+        feedback = bus.read(node, Read.STATUS, uninterrupted)
+        if feedback.status == 1:
+            enabled.append(node)
+        elif feedback.status != 0:
+            raise ZlgError(f"J{node} 当前为 {feedback.status_text}，无法开始标定")
+        if mode != 1:
+            switching.append(node)
+    if enabled:
+        disable_joints(bus, enabled)
+    if switching:
+        bus.request("modes", (1, tuple(switching), {}))
+
+
+def capture(bus):
+    """控制端续交有效的 MIT 空指令，逐轮收发和采样均由主项目的 CAN 进程完成。"""
+    motors = tuple(bus.motors[node] for node in JOINTS)
+    expected = dict.fromkeys(JOINTS, Read.STATUS)
+    targets = {motor.node: motor.empty_target() for motor in motors}
+    # 先清错，在失能状态用空指令替换旧目标，再使能。下一批空指令的回包独立核对使能状态。
+    bus.exchange([(motor.command_id, b"\xff" * 7 + b"\xfb") for motor in motors], expected, uninterrupted)
+    bus.exchange(tuple(targets.values()), expected, uninterrupted)
+    bus.exchange([(motor.command_id, b"\xff" * 7 + b"\xfc") for motor in motors], expected, uninterrupted)
+
+    print(f"六轴 MIT 空指令按主端周期发送，静置 {SETTLE_TIME_S:g} s 后逐轮采样 {SAMPLE_DURATION_S:g} s。")
+    start, end = bus.request("start", (CANFD_USE_TX_QUEUE, JOINTS, (SETTLE_TIME_S, SAMPLE_DURATION_S)))
+    while True:
+        bus.refresh_latest()
+        sampled_at = min(motor.feedback_at for motor in motors)
+        if sampled_at >= end:
+            return start
+        bus.cycle(targets, sampled_at, sampled_at + bus.command_max_age, wait_applied=False)
+
+
+def decode_capture(frames, motors, sample_from):
+    """按真实轮号解码标定窗口内的完整六轴回包，时间从正式采样起算。"""
+    if not frames:
+        raise ValueError("正式采样时段内没有完成六轴采样")
+    if len(frames) % (len(JOINTS) * CAPTURED_FEEDBACK.size):
+        raise ValueError("标定记录末轮的六轴反馈不完整")
+    first_cycle = CAPTURED_FEEDBACK.unpack_from(frames)[0]
+    samples = []
+    for index, (can_cycle, node, received, data) in enumerate(CAPTURED_FEEDBACK.iter_unpack(frames)):
+        round_index, axis_index = divmod(index, len(JOINTS))
+        if can_cycle != first_cycle + round_index or node != JOINTS[axis_index]:
+            raise ValueError(f"标定记录在 CAN 第 {can_cycle} 轮 J{node} 处的轮号或轴序不连续")
+        motor = motors[node]
+        feedback = motor.decode_feedback(data)
+        ratio = Robot_UR.ratio[node - 1]
+        # 原始角度不折返，避免跨越 ±π 时把一个位置码的波动算成整圈。
+        samples.append(Sample(round_index + 1, received - sample_from, node,
+                              motor.feedback_velocity_code(data), feedback.velocity / ratio,
+                              feedback.position / ratio, can_cycle))
+    return samples
+
+
+def save_results(directory, samples):
+    """保存逐帧反馈和关节侧统计量，速度零偏已按当前反馈中心码换算。"""
+    samples_path = directory / "samples.csv"
+    with samples_path.open("w", encoding="utf-8-sig", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(Sample._fields)
+        writer.writerows(samples)
+    axes = {}
+    for node in JOINTS:
+        rows = [sample for sample in samples if sample.joint_id == node]
+        speed = np.array([sample.joint_velocity_rad_s for sample in rows])
+        bias = float(np.median(speed))
+        deadband = float(np.percentile(np.abs(speed - bias), DEADBAND_PERCENTILE, method="higher"))
+        median_code = float(np.median([sample.velocity_code for sample in rows]))
+        span = float(np.ptp([sample.joint_position_rad for sample in rows]))
+        still = span <= MAX_STILL_POSITION_SPAN_RAD
+        axes[f"J{node}"] = dict(median_velocity_code=median_code, velocity_bias_rad_s=bias,
+                                velocity_deadband_rad_s=deadband, position_span_rad=span,
+                                position_within_limit=still)
+        print(f"J{node}  中位码 {median_code:g}  零偏 {bias:+.6f} rad/s  死区 ±{deadband:.6f} rad/s"
+              f"  位置峰峰值 {span:.6f} rad" + ("" if still else "  超出静止阈值，建议复采"))
+    count = len(samples) // len(JOINTS)
+    mean_cycle_hz = count / SAMPLE_DURATION_S
+    result = dict(velocity_frame=VELOCITY_CALIBRATION_FRAME, feedback_zero_code=JOINT_VELOCITY_ZERO_CODE,
+                  sample_run=directory.name,
+                  settle_time_s=SETTLE_TIME_S, sample_duration_s=SAMPLE_DURATION_S,
+                  can_cycle_delay_s=CAN_CYCLE_DELAY_S, can_tx_queue=CANFD_USE_TX_QUEUE,
+                  first_can_cycle=samples[0].can_cycle, last_can_cycle=samples[-1].can_cycle,
+                  sample_count_per_joint=count, mean_cycle_hz=mean_cycle_hz,
+                  deadband_percentile=DEADBAND_PERCENTILE, max_still_position_span_rad=MAX_STILL_POSITION_SPAN_RAD,
+                  axes=axes)
+    # 在根目录写完临时文件后一次替换，主端打开时总能读到完整的一组参数。
+    output = NamedTemporaryFile(mode="w", encoding="utf-8", dir=VELOCITY_CALIBRATION_PATH.parent,
+                                prefix=VELOCITY_CALIBRATION_PATH.name + ".", suffix=".tmp", delete=False)
+    pending = Path(output.name)
+    try:
+        with output:
+            json.dump(result, output, ensure_ascii=False, indent=2, allow_nan=False)
+            output.write("\n")
+        pending.replace(VELOCITY_CALIBRATION_PATH)
+    finally:
+        pending.unlink(missing_ok=True)
+    print(f"每轴 {count} 个样本，采样期间平均 {mean_cycle_hz:.1f} 轮/s。")
+    print(f"原始数据已保存到 {samples_path}\n速度校准参数已保存到 {VELOCITY_CALIBRATION_PATH}")
+
+
+def main():
+    if not (0 <= SETTLE_TIME_S < inf and 0 < SAMPLE_DURATION_S < inf):
+        raise ValueError("静置时间须为非负有限秒数，采样时长须为正的有限秒数")
+    if not (0 < DEADBAND_PERCENTILE <= 100 and 0 <= MAX_STILL_POSITION_SPAN_RAD < inf):
+        raise ValueError("死区百分位须在 (0, 100] 范围，静止位置阈值须为非负有限数")
+    directory = OUTPUT_DIR / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    bus = create_can_bus(raw_velocity=True)
+    sample_from = frames = None
+    try:
+        with ExitStack() as session:
+            description = bus.open(listen_only=False)
+            session.callback(bus.close)
+            print(description)
+            directory.mkdir(parents=True, exist_ok=False)
+            prepare_mit(bus)
+            try:
+                sample_from = capture(bus)
+                bus.request("finish_capture")
+            except BaseException:
+                if bus.process is not None:
+                    disable_joints(bus, JOINTS)
+                raise
+            finally:
+                if sample_from is not None and bus.process is not None:
+                    frames = bus.request("take_capture")
+            print("采样完成，六轴 MIT 空指令已停发，末轮反馈为使能。")
+    finally:
+        # 先结束硬件会话。停发或关通道报错时也保存已完整取回的采样，并继续上报错误。
+        if sample_from is not None and frames is not None:
+            save_results(directory, decode_capture(frames, bus.motors, sample_from))
+
+
+if __name__ == "__main__":
+    main()

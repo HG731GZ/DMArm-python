@@ -792,6 +792,12 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
          <string>电机设定</string>
         </property>
         <layout class="QGridLayout" name="motorGroupLayout">
+         <item row="1" column="4" colspan="2">
+          <widget class="QPushButton" name="frictionButton">
+           <property name="text"><string>摩擦补偿调参</string></property>
+           <property name="toolTip"><string>查看六轴 UME 参数。在线调参时所选轴使用 MIT，其余五轴按实测位置 PV 锁定。</string></property>
+          </widget>
+         </item>
          <item row="1" column="3">
           <widget class="QPushButton" name="forceFeedbackButton">
            <property name="enabled"><bool>false</bool></property>
@@ -865,7 +871,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
             <string>开启重力补偿</string>
            </property>
            <property name="toolTip">
-            <string>开启后，MIT 关节从下一个发送周期起按当前姿态和设定增益输出补偿力矩。切到 PV 后保留开关状态。</string>
+            <string>开启后，MIT 关节从下一个发送周期起输出重力补偿，并叠加该轴已保存的摩擦补偿。切到 PV 后保留开关状态。</string>
            </property>
            <property name="enabled">
             <bool>false</bool>

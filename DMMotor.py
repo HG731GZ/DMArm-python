@@ -1,6 +1,7 @@
 """达妙电机的只读请求、反馈解码及原 UR 主端的控制载荷编码。"""
 
 from enum import Enum
+import json
 from math import ceil, floor, isfinite
 import struct
 from time import perf_counter
@@ -17,6 +18,9 @@ STATUS_NAMES = {
 # 现场从寄存器 21～23 逐台核对，单位依次为 rad、rad/s、N·m。
 LIMITS = {4340: (12.5, 10, 28), 4310: (12.5, 30, 10), 3507: (12.566, 50, 5)}
 MOTOR_MODELS = (4340, 4340, 4340, 4310, 4310, 4310, 3507)
+JOINT_VELOCITY_ZERO_CODE = 2047  # J1～J6 静止速度反馈的中心码，每码仍为 V_MAX / 2048 rad/s。
+VELOCITY_HALF_RANGE_CODES = 2048  # 12 位反馈速度的半量程码数。
+VELOCITY_CALIBRATION_FRAME = "DH关节侧"
 
 
 class Read(Enum):
@@ -32,13 +36,46 @@ class Read(Enum):
         raise ValueError("模式写入需要目标值")
 
 
+class MotorVelocityCorrection(NamedTuple):
+    """电机侧速度零偏与对称死区半宽，单位 rad/s。"""
+
+    bias: float
+    deadband: float
+
+    def apply(self, raw_velocity):
+        residual = raw_velocity - self.bias
+        return 0.0 if abs(residual) <= self.deadband else residual
+
+    @classmethod
+    def load_axes(cls, path, ratios):
+        """将标定文件中的 DH 关节侧参数一次换算到各电机的反馈坐标系。"""
+        try:
+            with path.open(encoding="utf-8") as source:
+                result = json.load(source)
+            if (result["velocity_frame"] != VELOCITY_CALIBRATION_FRAME
+                    or result["feedback_zero_code"] != JOINT_VELOCITY_ZERO_CODE):
+                raise ValueError(f"需要 {VELOCITY_CALIBRATION_FRAME} 参数和反馈中心码 {JOINT_VELOCITY_ZERO_CODE}")
+            corrections = []
+            for node, ratio in enumerate(ratios, 1):
+                axis = result["axes"][f"J{node}"]
+                bias = axis["velocity_bias_rad_s"]
+                deadband = axis["velocity_deadband_rad_s"]
+                if not (isfinite(bias) and isfinite(deadband) and deadband >= 0):
+                    raise ValueError(f"J{node} 的零偏须为有限值，死区半宽须为非负有限值")
+                corrections.append(cls(bias * float(ratio), deadband * abs(float(ratio))))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"速度校准文件 {path.name} 无效：{error}") from error
+        return tuple(corrections)
+
+
 class Feedback(NamedTuple):
     position: float
-    velocity: float
+    velocity: float  # 电机侧角速度，按本次会话的校准开关换算，单位 rad/s
     torque: float
     mos: int
     rotor: int
     status: int
+    velocity_code: int | None = None  # CAN 反馈帧的原始速度码，旧日志回放无此字段。
 
     @property
     def status_text(self):
@@ -53,6 +90,8 @@ class DMMotor:
     def __init__(self, node, model, output_limit=None):
         self.node = node
         self.max_position, self.max_velocity, self.max_torque = LIMITS[model]
+        self.velocity_zero_code = 2048 if node == 7 else JOINT_VELOCITY_ZERO_CODE
+        self.velocity_correction = None
         if node == 7 and output_limit is None:
             output_limit = self.max_torque
         if output_limit is None or not isfinite(output_limit) or output_limit <= 0:
@@ -72,6 +111,26 @@ class DMMotor:
             return "—"
         return MODE_NAMES.get(self.mode, f"未知({self.mode})")
 
+    @staticmethod
+    def feedback_velocity_code(data):
+        """从运动反馈帧取出 12 位原始速度码。"""
+        return (data[3] << 4) | (data[4] >> 4)
+
+    def decode_feedback(self, data):
+        """将运动反馈换算为物理量，供在线收发和离线标定使用。"""
+        position = (data[1] << 8) | data[2]
+        velocity_code = self.feedback_velocity_code(data)
+        velocity = (velocity_code - self.velocity_zero_code) * self.max_velocity / VELOCITY_HALF_RANGE_CODES
+        if self.velocity_correction is not None:
+            velocity = self.velocity_correction.apply(velocity)
+        torque = ((data[4] & 15) << 8) | data[5]
+        return Feedback(
+            (position - 32768) * self.max_position / 32768,
+            velocity,
+            (torque - 2048) * self.max_torque / 2048,
+            data[6], data[7], data[0] >> 4, velocity_code,
+        )
+
     def accept(self, data, expected=None):
         """由总线按反馈 ID 和帧格式分发；参数应答与运动反馈分别解析。"""
         if (data[0] & 0x0F) != self.node:
@@ -83,15 +142,7 @@ class DMMotor:
                 self.mode = int.from_bytes(data[4:], "little")
                 return Read.MODE
             return None
-        position = (data[1] << 8) | data[2]
-        velocity = (data[3] << 4) | (data[4] >> 4)
-        torque = ((data[4] & 15) << 8) | data[5]
-        self.feedback = Feedback(
-            (position - 32768) * self.max_position / 32768,
-            (velocity - 2048) * self.max_velocity / 2048,
-            (torque - 2048) * self.max_torque / 2048,
-            data[6], data[7], data[0] >> 4,
-        )
+        self.feedback = self.decode_feedback(data)
         # 与 CAN 周期调度共用高分辨率时钟，区分同一系统时钟节拍内的连续回包。
         self.feedback_at = perf_counter()
         return Read.STATUS

@@ -28,8 +28,10 @@ class CanProcessLost(RuntimeError):
 
 # 一份快照同时携带指令序号、真实整轮计数、收发计数以及七个节点的模式和反馈。
 HEADER = Struct("<QQdQQQ?")
-MOTOR = Struct("<B?4d3B")
+MOTOR = Struct("<B?4d3BH")
 IMAGE_SIZE = HEADER.size + 7 * MOTOR.size
+# 标定采样保留实际 CAN 轮号、节点、单调接收时刻及该节点的原始反馈帧。
+CAPTURED_FEEDBACK = Struct("<QBd8s")
 
 
 def motor_records(image):
@@ -73,6 +75,7 @@ class CanSession:
         self.sequence = self.cycles = self.rounds = 0
         self.hz = self.next_send = 0.0
         self.active = self.trip = None
+        self.captured_frames = None
         self.owned = set()
         self.streaming = False
         self.coherent = True
@@ -83,7 +86,7 @@ class CanSession:
         for motor in bus.motors.values():
             fb = motor.feedback
             parts.append(MOTOR.pack(motor.mode or 0, fb is not None, motor.feedback_at,
-                                    *(fb if fb is not None else (0., 0., 0., 0, 0, 0))))
+                                    *(fb if fb is not None else (0., 0., 0., 0, 0, 0, 0))))
         return b"".join(parts)
 
     def reply(self, status, value, logs=(), image=None):
@@ -135,7 +138,7 @@ class CanSession:
         frames = self.all_frames if with_tool else self.joint_frames
         expected = self.expected if with_tool else self.joint_expected
         sent = perf_counter()
-        self.bus.exchange(frames, expected, self.check_cycle, queued=self.queued)
+        replies = self.bus.exchange(frames, expected, self.check_cycle, queued=self.queued)
         finished = perf_counter()
         try:
             self.check_cycle("本轮回包已收齐")
@@ -148,6 +151,10 @@ class CanSession:
                 raise ZlgError(f"ID {node} 反馈退出使能：{fb.status_text}")
         self.rounds += 1
         self.cycles += 1
+        if self.captured_frames is not None and self.capture_from <= sent < self.capture_until:
+            for node in expected:
+                self.captured_frames.extend(CAPTURED_FEEDBACK.pack(
+                    self.cycles, node, self.bus.motors[node].feedback_at, replies[node, Read.STATUS]))
         elapsed = finished - self.rate_start
         if elapsed >= 1:
             self.hz = (self.cycles - self.rate_cycles) / elapsed
@@ -168,6 +175,44 @@ class CanSession:
         result = self.disarm(self.owned.copy(), self.coherent, logs.append)
         self.trip = str(error), result, logs
 
+    def start_cycles(self, queued, nodes, capture_window=None):
+        """启动原有整批周期。标定时在同一收发时钟上划出静置段和记录段。"""
+        self.queued = queued
+        self.nodes = tuple(sorted(nodes))
+        self.expected = dict.fromkeys(self.nodes, Read.STATUS)
+        self.joint_expected = {n: Read.STATUS for n in self.nodes if n != 7}
+        self.owned.update(nodes)
+        if queued:
+            self.bus.backend.enable_transmit_queue()
+        self.rounds = 0
+        self.hz = self.next_send = 0.0
+        self.rate_cycles, self.rate_start = self.cycles, perf_counter()
+        self.streaming = True
+        self.guard_until = self.rate_start + self.max_age
+        self.captured_frames = None
+        if capture_window is not None:
+            settle, duration = capture_window
+            self.capture_from = self.rate_start + settle
+            self.capture_until = self.capture_from + duration
+            self.captured_frames = bytearray()
+            return self.capture_from, self.capture_until
+
+    def disable(self, nodes, coherent, logs):
+        self.streaming = False
+        self.guard_until = None
+        if self.trip is None:
+            return self.disarm(nodes, coherent, logs.append)
+        # 独立进程已在超龄或总线错误当拍执行失能，直接交回该次回读。
+        reason, result, messages = self.trip
+        self.trip = None
+        logs.extend((reason, *messages))
+        remaining = nodes - result.nodes
+        if remaining:
+            extra = self.disarm(remaining, coherent, logs.append)
+            result = DisableResult(result.nodes | extra.nodes, result.verified | extra.verified,
+                                   result.uncertain | extra.uncertain, result.queue_error or extra.queue_error)
+        return result
+
     def manage(self, op, args, logs):
         bus = self.bus
         if op == "open":
@@ -176,47 +221,31 @@ class CanSession:
             bus.close()
             return
         if op == "disable":
-            nodes, coherent = args
-            self.streaming = False
-            self.guard_until = None
-            if self.trip is None:
-                return self.disarm(nodes, coherent, logs.append)
-            # 独立进程已在超龄或总线错误当拍执行失能，直接交回该次回读。
-            reason, result, messages = self.trip
-            self.trip = None
-            logs.extend((reason, *messages))
-            remaining = nodes - result.nodes
-            if remaining:
-                extra = self.disarm(remaining, coherent, logs.append)
-                result = DisableResult(result.nodes | extra.nodes, result.verified | extra.verified,
-                                       result.uncertain | extra.uncertain, result.queue_error or extra.queue_error)
-            return result
+            return self.disable(*args, logs=logs)
+        if op == "take_capture":
+            frames, self.captured_frames = self.captured_frames, None
+            return frames
         if self.trip is not None:
             raise ZlgError(self.trip[0])
         self.check_epoch()
         if op == "adopt":
             self.owned.update(args[0])
         elif op == "start":
-            self.queued, nodes = args
-            self.nodes = tuple(sorted(nodes))
-            self.expected = dict.fromkeys(self.nodes, Read.STATUS)
-            self.joint_expected = {n: Read.STATUS for n in self.nodes if n != 7}
-            self.owned.update(nodes)
-            if self.queued:
-                bus.backend.enable_transmit_queue()
-            self.rounds = 0
-            self.hz = self.next_send = 0.0
-            self.rate_cycles, self.rate_start = self.cycles, perf_counter()
-            self.streaming = True
-            self.guard_until = self.rate_start + self.max_age
+            return self.start_cycles(*args)
         elif op == "modes":
             self.coherent = False
             bus.write_modes(*args, self.check_cycle, logs.append)
             self.coherent = True
-        elif op == "stop":
+        elif op in ("stop", "finish_capture"):
+            if op == "finish_capture" and (self.captured_frames is None or
+                    min(bus.motors[n].feedback_at for n in self.nodes) < self.capture_until):
+                raise ZlgError("尚未收到覆盖标定结束时刻的整轮反馈")
             bus.backend.clear_transmit_queue()
             self.streaming = False
             self.guard_until = None
+            if op == "finish_capture":
+                # 标定末轮已确认使能。停发成功后将本次节点交回操作者，退出时只关闭通道。
+                self.owned.difference_update(self.nodes)
         elif op == "receive":
             bus.receive(log=logs.append)
         elif op == "read":
@@ -308,7 +337,7 @@ class CanSession:
 
 
 def run_can(bus, connection, epoch, latest, delay, tool_interval, max_age):
-    """在子进程内加载驱动并持有设备，控制端退出时完成失能回读。"""
+    """在子进程内独占设备，控制端意外退出时对仍托管的节点执行失能回读。"""
     session = CanSession(bus, connection, epoch, latest, delay, tool_interval, max_age)
     try:
         with ExitStack() as resources:
@@ -408,6 +437,10 @@ class CanProcessBus:
             if op == "open" and self.connection not in wait((self.connection, self.process.sentinel)):
                 raise EOFError("CAN 收发进程在打开设备前退出")
             status, value, image, logs = self.connection.recv()
+        except KeyboardInterrupt:
+            # 请求可能已下发，关闭管道让收发进程执行失能并退出，避免误读上一笔应答。
+            self.finish()
+            raise
         except (EOFError, BrokenPipeError, OSError) as error:
             self.finish()
             raise CanProcessLost("CAN 收发进程连接中断，请核对设备状态") from error
@@ -444,6 +477,8 @@ class CanProcessBus:
             raise
 
     def close(self):
+        if self.process is None:
+            return
         try:
             self.request("close")
         finally:

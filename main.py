@@ -8,13 +8,15 @@ import sys
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 from ArmController import ArmController
+from FrictionCompensation import FrictionCompensation, FrictionSettings
+from FrictionDialog import FrictionDialog
 from FreeSpacePredictor import FreeSpaceParameters
 from Robot_UR import ArmModel, Robot_UR
 from ui_Form1 import Ui_Form1
 from ui_ZeroDialog import Ui_ZeroDialog
 from CanWorker import ALL, JOINTS, CanWorker
 from CanProcess import CanProcessBus
-from DMMotor import LIMITS, MOTOR_MODELS
+from DMMotor import LIMITS, MOTOR_MODELS, MotorVelocityCorrection
 from TeleopLog import TeleopLog
 from TeleopPublisher import TeleopPublisher
 from USBCANFD import USBCANFD
@@ -44,9 +46,17 @@ CAN_COMMAND_MAX_AGE_S = 0.50  # 从控制所用六轴反馈起算的指令有效
 TOOL_UPDATE_CYCLES = 50  # 每隔多少轮 CAN FD 周期发送一次夹钳指令，取正整数；1 表示每轮都发
 PYTHON_SWITCH_INTERVAL_S = 0.00025  # 主进程中控制、UDP、日志和界面线程的切换间隔，单位 s
 
-# 按 J1～J6 排列。把某一项改为 False，该轴 MIT 前馈力矩即为零，重启主窗生效。
+# 按 J1～J6 排列，False 关闭该轴的重力分量，重启主窗生效。
 GRAVITY_AXES = (True, True, True, True, True, True)
 GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 电机侧重力矩倍率，无单位
+
+VELOCITY_CALIBRATION_ENABLED = True  # 六轴实测速度校准开关，True 应用零偏和死区，False 使用中心码直接换算值
+VELOCITY_CALIBRATION_PATH = PROJECT_DIR / "velocity_calibration.json"  # 静止标定脚本写入，主端打开 CAN 时读取
+
+FRICTION_CONFIG_PATH = PROJECT_DIR / "friction_params.json"  # 调参窗口实时保存六轴参数，速度用 rad/s
+FRICTION_DIRECTION_WINDOW_S = 0.08  # 低速助力判向使用的实测位置时间窗，单位 s
+FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 确认运动方向的最小净位移，约两个位置码，单位 rad
+FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m
 
 FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0 会关闭力反馈并禁用按钮
 # J1～J6 反馈先合成弹簧和阻尼，再按关节侧上限限幅。
@@ -74,6 +84,17 @@ UR_HOME_RAD = (-pi/2, -pi/2, -pi/2, -pi/2, pi/2, 0)  # DH 预设关节角，单�
 PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
 
 
+def create_can_bus(*, raw_velocity=False):
+    """主窗口和静止标定使用相同的设备配置和周期收发进程。"""
+    device = USBCANFD(ZLG_SDK_DIR_WIN, ZLG_SDK_DIR_LINUX, CANFD_DEVICE_INDEX, CANFD_CHANNEL_INDEX,
+                      QUERY_TIMEOUT_S, joint_torque_limits=MOTOR_OUTPUT_TORQUE_LIMIT_NM)
+    if VELOCITY_CALIBRATION_ENABLED and not raw_velocity:
+        corrections = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, Robot_UR.ratio)
+        for node, correction in zip(JOINTS, corrections):
+            device.motors[node].velocity_correction = correction
+    return CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S)
+
+
 class MainWindow(QtWidgets.QMainWindow):
     teleop_log_message = QtCore.pyqtSignal(str)
     teleop_log_error = QtCore.pyqtSignal(object, str)
@@ -84,6 +105,11 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.ui = ui = Ui_Form1()
         ui.setupUi(self)
+        self.friction_settings = FrictionSettings(FRICTION_CONFIG_PATH)
+        self.friction_dialog = FrictionDialog(self, self.friction_settings, FRICTION_TUNING_STEP_NM,
+                                              self.request_tuning_axis)
+        self.friction_dialog.save_error.connect(ui.frameLog.appendPlainText)
+        ui.frictionButton.clicked.connect(self.open_friction_dialog)
         self.arm_model = ArmModel.from_urdf(ARM_MODEL_URDF)
         self.display_data = self.arm_model.model.createData()
         ui.armView.set_model(ARM_MODEL_URDF, self.arm_model.assembly, SLAVE_MODEL_OPACITY)
@@ -259,10 +285,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.ui.udpStatus.setText(link.error)
             return
         publish_ready = bool(link and self.publisher.master_ready(state))
-        self.ui.publishMaster.setEnabled(publish_ready or publishing)
         active = bool(state and state.remote_action)
+        tuning = bool(state and state.tuning_axis is not None)
+        self.ui.publishMaster.setEnabled(publishing or (publish_ready and not state.busy and not tuning))
         ready = bool(state and link and link.fresh() and state.streaming
-                     and state.coherent and not state.busy
+                     and state.coherent and not state.busy and not tuning
                      and not state.uncertain and not state.faulted and set(JOINTS) <= state.owned)
         self.ui.syncButton.setEnabled(ready and not active)
         self.ui.followButton.setEnabled(active or ready)
@@ -284,6 +311,23 @@ class MainWindow(QtWidgets.QMainWindow):
         mode, _ = self.worker.state.motors[node - 1]
         self.command("unlock" if mode == "PV" else "lock", (node,))
 
+    def open_friction_dialog(self):
+        self.friction_dialog.show()
+        self.friction_dialog.raise_()
+        self.friction_dialog.activateWindow()
+        self.refresh()
+
+    def request_tuning_axis(self, node):
+        if self.worker is None:
+            return False
+        if node is None:
+            return self.worker.submit("tune_end")
+        # 调的是本机手感，先停发主端姿态，避免从端跟着调试动作运动。
+        self.ui.publishMaster.setChecked(False)
+        accepted = self.worker.submit("tune_axis", (node,))
+        self.refresh()
+        return accepted
+
     def open_zero_dialog(self):
         self.zero_ui.jointBox.setCurrentIndex(-1)
         self.zero_dialog.show()
@@ -302,9 +346,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def open_device(self):
         try:
-            device = USBCANFD(ZLG_SDK_DIR_WIN, ZLG_SDK_DIR_LINUX, CANFD_DEVICE_INDEX, CANFD_CHANNEL_INDEX,
-                              QUERY_TIMEOUT_S, joint_torque_limits=MOTOR_OUTPUT_TORQUE_LIMIT_NM)
-            bus = CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S)
+            bus = create_can_bus()
             prediction = FreeSpaceParameters(FREE_SPACE_SPEED_LIMIT_RAD_S, FREE_SPACE_ACCEL_POSITIVE_RAD_S2,
                                              FREE_SPACE_ACCEL_NEGATIVE_RAD_S2, FREE_SPACE_BRAKING_RAD_S2,
                                              FREE_SPACE_DELAY_S, FREE_SPACE_STEP_S)
@@ -320,11 +362,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.worker = CanWorker(
                 bus, self.ui.listenOnly.isChecked(), speed_limit=PV_SPEED_LIMIT_RAD_S,
                 pose_period=POSE_PERIOD_S, queued_cycles=CANFD_USE_TX_QUEUE,
+                friction=FrictionCompensation(self.friction_settings, FRICTION_DIRECTION_WINDOW_S,
+                                              FRICTION_DIRECTION_TRAVEL_RAD),
                 force_feedback_max_age=FORCE_FEEDBACK_MAX_AGE_S,
                 force_requires_slave_follow=FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW,
                 controller=controller, slave_link=self.udp,
             )
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             self.ui.controlStatus.setText(f"参数错误：{error}")
             return
         self.worker.start()
@@ -335,9 +379,11 @@ class MainWindow(QtWidgets.QMainWindow):
         worker = self.worker
         if worker is None:
             self.refresh_udp()
+            self.friction_dialog.update_state(None)
             return
         state, messages = worker.snapshot()
         self.refresh_udp(state)
+        self.friction_dialog.update_state(state)
         if messages:
             self.ui.frameLog.appendPlainText("\n".join(messages))
         feedback = state.motors if state.opened and not state.faulted else (("—", None),) * len(ALL)
@@ -351,7 +397,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ui = self.ui
         alive = worker.is_alive()
         control = alive and state.opened and not worker.listen_only
-        ready = control and not state.busy and not state.uncertain and not state.faulted
+        ready = control and not state.busy and not state.uncertain and not state.faulted and state.tuning_axis is None
         idle = ready and not state.owned and not state.streaming
         ui.trackPose.setEnabled(idle and state.first_read)
         ui.trackPose.setChecked(state.tracking)
@@ -472,7 +518,11 @@ class MainWindow(QtWidgets.QMainWindow):
 def main():
     sys.setswitchinterval(PYTHON_SWITCH_INTERVAL_S)
     app = QtWidgets.QApplication(sys.argv)
-    window = MainWindow()
+    try:
+        window = MainWindow()
+    except (OSError, ValueError) as error:
+        QtWidgets.QMessageBox.critical(None, "主端启动失败", str(error))
+        return 1
     window.show()
     return app.exec_()
 

@@ -62,14 +62,23 @@ class Snapshot:
     hz: float
     feedback_at: float
     remote_action: str
+    tuning_axis: int | None
+    tuning_friction_nm: float
+
+    @property
+    def can_tune(self):
+        return (self.opened and self.streaming and self.coherent and not self.uncertain
+                and not self.faulted and self.owned.issuperset(JOINTS))
 
 
 class CanWorker(Thread):
-    def __init__(self, bus, listen_only, speed_limit, pose_period, *, queued_cycles, force_feedback_max_age,
+    def __init__(self, bus, listen_only, speed_limit, pose_period, *, queued_cycles, force_feedback_max_age, friction,
                  force_requires_slave_follow=True, controller=None, slave_link=None):
         super().__init__(name="DMArm-Control")
         self.bus = bus
         self.controller = controller
+        self.friction = friction
+        self.tuning_axis = None
         if not isfinite(force_feedback_max_age) or force_feedback_max_age <= 0:
             raise ValueError("力反馈六轴采样时限须为正的有限秒数")
         self.force_feedback_max_age = force_feedback_max_age
@@ -130,6 +139,7 @@ class CanWorker(Thread):
                 self.message, self.bus.tx, self.bus.rx, self.bus.failed, self.bus.cycles,
                 self.bus.hz if self.streaming else 0.0,
                 min(m.feedback_at for m in self.bus.motors.values()), self.remote_action,
+                self.tuning_axis, self.friction.joint_torques[self.tuning_axis - 1] if self.tuning_axis else 0.0,
             )
 
     def snapshot(self):
@@ -214,6 +224,7 @@ class CanWorker(Thread):
     def disable(self, nodes):
         """即使某轴失联，也给其余目标逐台发失能。仅状态回读 0 才销账。"""
         self.streaming = False
+        self.tuning_axis = None
         self.clear_force_feedback()
         self.invalidate_sample()
         self.targets.clear()
@@ -251,8 +262,12 @@ class CanWorker(Thread):
             self.owned.add(node)
             self.verified.discard(node)
             self.special(node, 0xFC)
-            if self.status(node).status != 1:
+            fb = self.status(node)
+            if fb.status != 1:
                 raise ZlgError(f"ID {node} 使能未确认")
+            if node in JOINTS and self.bus.motors[node].mode == 2:
+                # 调参结束后电机留在 PV，再次使能时从当前实测位置持位。
+                self.set_positions({node: fb.position})
         self.report(f"使能已回读 {sorted(self.owned)}")
 
     def switch_mode(self, value, nodes=JOINTS):
@@ -295,6 +310,7 @@ class CanWorker(Thread):
 
     def invalidate_sample(self):
         self.joint_sample = None
+        self.friction.reset()
         self.reset_velocity_filter()
 
     def confirm_cycle(self, expected):
@@ -309,7 +325,7 @@ class CanWorker(Thread):
             self.joint_sample = JointSample(tuple(self.bus.motors[n].feedback for n in JOINTS),
                                             tuple(self.bus.motors[n].feedback_at for n in JOINTS))
 
-    def cycle(self):
+    def cycle(self, *, include_friction=True):
         ctl = self.controller
         motors = self.bus.motors
         if self.bus.refresh_latest():
@@ -325,6 +341,10 @@ class CanWorker(Thread):
         if ctl and ctl.gravity_on and any(motors[n].mode == 1 for n in JOINTS):
             feedback = tuple(motors[n].feedback for n in JOINTS)
             torques = ctl.gravity_commands(feedback)
+            if include_friction and (self.tuning_axis is None or self.friction.settings.tuning_enabled):
+                torques += self.friction.motor_torques(feedback, sampled_at)
+            else:
+                self.friction.reset()
             if force_torque is not None:
                 torques += force_torque
             for node in JOINTS:
@@ -356,23 +376,26 @@ class CanWorker(Thread):
 
     def stop(self):
         self.clear_force_feedback()
-        if self.force_output_pending:
-            self.cycle()
-        if self.remote_action:
+        remote = bool(self.remote_action)
+        if remote:
             self.hold_remote("停止发送")
-            self.cycle()
+        has_mit = any(self.bus.motors[n].mode == 1 for n in JOINTS)
+        if self.streaming and (self.force_output_pending or remote or has_mit or not self.bus.applied):
+            # 换模回读后的首批持位目标也要确认；末帧撤去摩擦助力和阻抗反馈。
+            self.cycle(include_friction=False)
         self.bus.request("stop")
         self.streaming = False
+        self.tuning_axis = None
         self.invalidate_sample()
         self.report("周期发送已停止，发送队列已清空")
 
-    def change_running_mode(self, nodes, value):
+    def change_running_mode(self, nodes, value, *, include_friction=True):
         """在使能状态下交接，PV 锁存原始电机角，MIT 首帧沿用当前补偿。"""
         if not nodes:
             return
         self.clear_force_feedback()
         if self.streaming:
-            self.cycle()
+            self.cycle(include_friction=include_friction)
         else:
             for n in nodes:
                 self.status(n)
@@ -389,10 +412,40 @@ class CanWorker(Thread):
         if not self.streaming:
             return
         # 新模式的首个控制周期按最新反馈填入已开启的 MIT 重力矩。
-        self.cycle()
+        self.cycle(include_friction=include_friction)
         angle_change, node = max((abs(self.bus.motors[n].feedback.position - fb.position), n)
                                  for n, fb in feedback.items())
         self.log(f"换模前末帧至新模式首帧，最大原始角差 J{node} {degrees(angle_change):.3f}°")
+
+    def select_tuning_axis(self, node):
+        """先确认其余轴原位 PV 持位，再将所选轴交给 MIT；结束时锁住最后一轴。"""
+        if not self.state.can_tune:
+            self.report("摩擦调参需要六轴已使能并开始周期发送")
+            return
+        if node is not None and node not in JOINTS:
+            raise ValueError("摩擦调参只支持 J1～J6")
+        motors = self.bus.motors
+        self.clear_remote()
+        self.clear_force_feedback()
+        if self.bus.refresh_latest():
+            self.confirm_cycle(self.joint_feedback)
+        if self.tuning_axis is None:
+            # 刚进入时，已有 PV 轴也要撤去预设位或遥操作目标，锁存实测位置。
+            self.set_positions({n: motors[n].feedback.position for n in JOINTS if motors[n].mode == 2})
+        locking = tuple(n for n in JOINTS if n != node and motors[n].mode != 2)
+        if locking:
+            self.change_running_mode(locking, 2, include_friction=False)
+        else:
+            self.cycle(include_friction=False)
+        self.tuning_axis = node
+        if node is not None:
+            # 五轴持位已确认，所选轴从首个 MIT 周期起使用调参窗口的补偿开关。
+            self.controller.gravity_on = True
+            if motors[node].mode == 1:
+                self.cycle()
+            else:
+                self.change_running_mode((node,), 1)
+        self.report(f"J{node} 摩擦调参中，其余五轴 PV 持位" if node else "摩擦调参结束，六轴均已 PV 持位")
 
     def local_control(self, action, args):
         ctl = self.controller
@@ -413,9 +466,11 @@ class CanWorker(Thread):
             ctl.gravity_on = action == "gravity_on"
             if not ctl.gravity_on:
                 self.clear_force_feedback()
+                self.friction.reset()
                 for n in JOINTS:
                     if motors[n].mode == 1:
                         self.clear_motor_command(n)
+                self.cycle(include_friction=False)
             self.report("MIT 重力补偿已开启" if ctl.gravity_on else "MIT 重力补偿已关闭")
             return
         positions = ctl.motor_home(motors)
@@ -579,6 +634,9 @@ class CanWorker(Thread):
         self.report(f"J{node} 设零已应答，回读位置 {fb.position:.4f} rad，{fb.status_text}")
 
     def dispatch(self, action, nodes):
+        if self.tuning_axis is not None and action not in (*PRIORITY, "tune_axis", "tune_end"):
+            self.report("请先完成单轴摩擦调参")
+            return
         if action in (*PRIORITY, "pose_off"):
             self.tracking = False
         if action == "close":
@@ -615,6 +673,13 @@ class CanWorker(Thread):
             return
         if action == "stop":
             self.stop()
+            return
+        if action == "tune_axis":
+            self.select_tuning_axis(nodes[0])
+            return
+        if action == "tune_end":
+            if self.tuning_axis is not None:
+                self.select_tuning_axis(None)
             return
         if action in ("sync", "follow"):
             self.start_remote(action, nodes[0])
@@ -717,6 +782,7 @@ class CanWorker(Thread):
     def connection_lost(self, error):
         self.uncertain.update(self.owned)
         self.streaming = self.tracking = False
+        self.tuning_axis = None
         self.faulted = True
         self.report(str(error))
 
@@ -770,7 +836,8 @@ class CanWorker(Thread):
             except OperationInterrupted:
                 self.log("普通操作已中断，处理停止请求")
                 # 部分使能或换模未核对时先逐轴失能；模式已知时由待处理的停止操作接管。
-                switching = self.current in ("lock", "unlock", "home", "mit", "pv", "sync", "follow")
+                switching = self.current in ("lock", "unlock", "home", "mit", "pv", "sync", "follow",
+                                             "tune_axis", "tune_end")
                 if self.owned and (self.current == "enable" or (switching and not self.coherent)):
                     self.disable(self.owned.copy())
                     with self.cv:
