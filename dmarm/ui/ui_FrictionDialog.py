@@ -95,7 +95,7 @@ class Ui_FrictionDialog(object):
         self.limitBox.setObjectName("limitBox")
         self.parametersLayout.setWidget(4, QtWidgets.QFormLayout.FieldRole, self.limitBox)
         self.frictionEnabledBox = QtWidgets.QCheckBox(self.parametersGroup)
-        self.frictionEnabledBox.setChecked(True)
+        self.frictionEnabledBox.setChecked(False)
         self.frictionEnabledBox.setObjectName("frictionEnabledBox")
         self.parametersLayout.setWidget(5, QtWidgets.QFormLayout.SpanningRole, self.frictionEnabledBox)
         self.dialogLayout.addWidget(self.parametersGroup)
@@ -139,7 +139,7 @@ class Ui_FrictionDialog(object):
         self.instructions.setHtml(_translate("FrictionDialog", "<p><b>调参说明</b>　选轴后点击「开始调此轴」。当前轴使用 MIT 重力补偿，其余五轴 PV 持位。点击「完成并关闭」后，六轴全部持位。</p>\n"
 "<p><b>低速助力</b>　原始速度码的中心为 2047。按反馈行的「幅值」设置低速窗口上下限，正反向共用，每格 1 码。旁边显示对应的关节速度。在窗口内持续同向慢转，逐格调整低速助力矩，比较拖动阻力。</p>\n"
 "<p><b>随速补偿</b>　以高于低速窗口上限的速度匀速转动，单独感受随速项。同一速度下，调大随速系数会增加助力，直至达到随速项力矩上限。</p>\n"
-"<p><b>手感对比</b>　保持相近的速度和相同方向，切换摩擦补偿勾选项。关闭时「关节摩擦补偿」显示为零，重力补偿继续工作。重新勾选后按当前参数恢复助力。</p>"))
+"<p><b>手感对比</b>　开始调此轴后，在主窗口点击「开启摩擦补偿」。保持相近的速度和相同方向，用下方的单轴开关对比手感。关闭时「关节摩擦补偿」显示为零，重力补偿继续工作。</p>"))
         self.axisLabel.setText(_translate("FrictionDialog", "调试关节"))
         self.axisBox.setItemText(0, _translate("FrictionDialog", "J1"))
         self.axisBox.setItemText(1, _translate("FrictionDialog", "J2"))
@@ -163,7 +163,7 @@ class Ui_FrictionDialog(object):
         self.limitLabel.setText(_translate("FrictionDialog", "随速项力矩上限"))
         self.limitBox.setSuffix(_translate("FrictionDialog", " N·m"))
         self.frictionEnabledBox.setText(_translate("FrictionDialog", "启用当前调试轴的摩擦补偿"))
-        self.frictionEnabledBox.setToolTip(_translate("FrictionDialog", "同时切换低速助力和随速补偿，保留当前参数。"))
+        self.frictionEnabledBox.setToolTip(_translate("FrictionDialog", "主窗口启用摩擦补偿后，可单独切换当前调试轴的低速助力和随速补偿。"))
         self.speedLabel.setText(_translate("FrictionDialog", "反馈码 / 采信速度"))
         self.speedLabel.setToolTip(_translate("FrictionDialog", "依次显示原始速度码、控制器采用的关节速度和按本帧 Vmax 折算的幅值码。低速使用反馈速度，高速使用位置差分估速。"))
         self.speedValue.setText(_translate("FrictionDialog", "—"))

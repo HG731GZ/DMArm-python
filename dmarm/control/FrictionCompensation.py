@@ -50,7 +50,8 @@ class FrictionSettings:
 
     def __init__(self, path):
         self.path = Path(path)
-        self.tuning_enabled = True  # 仅供单轴调参时对比手感，不写入逐轴参数文件。
+        self.enabled = False  # 每次启动由操作者在主窗口启用，不写入逐轴参数文件。
+        self.tuning_enabled = True  # 总开关启用后，允许在调参窗口单独切换当前轴的助力。
         with self.path.open(encoding="utf-8") as source:
             records = json.load(source)
         keys = tuple(f"J{i}" for i in range(1, 7))

@@ -339,7 +339,8 @@ class CanWorker(Thread):
         if ctl and ctl.gravity_on and any(motors[n].mode == 1 for n in JOINTS):
             feedback = tuple(motors[n].feedback for n in JOINTS)
             torques = ctl.gravity_commands(feedback)
-            if include_friction and (self.tuning_axis is None or self.friction.settings.tuning_enabled):
+            settings = self.friction.settings
+            if include_friction and settings.enabled and (self.tuning_axis is None or settings.tuning_enabled):
                 torques += self.friction.motor_torques(feedback, sampled_at)
             else:
                 self.friction.reset()

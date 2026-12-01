@@ -41,8 +41,8 @@ class FrictionDialog(QtWidgets.QDialog):
                 box.lineEdit().textEdited.connect(lambda _, field=name: self.typed_speed_limits.add(field))
                 box.editingFinished.connect(lambda field=name: self.finish_speed_edit(field))
         ui.axisBox.currentIndexChanged.connect(self.load_axis)
-        ui.frictionEnabledBox.setChecked(settings.tuning_enabled)
-        ui.frictionEnabledBox.toggled.connect(self.set_tuning_friction)
+        self.update_friction_switch()
+        ui.frictionEnabledBox.clicked.connect(self.set_tuning_friction)
         ui.startButton.clicked.connect(self.start_axis)
         ui.finishButton.clicked.connect(self.reject)
         self.load_axis()
@@ -50,6 +50,11 @@ class FrictionDialog(QtWidgets.QDialog):
     @property
     def node(self):
         return self.ui.axisBox.currentIndex() + 1
+
+    def update_friction_switch(self):
+        box = self.ui.frictionEnabledBox
+        box.setEnabled(self.settings.enabled)
+        box.setChecked(self.settings.enabled and self.settings.tuning_enabled)
 
     def set_tuning_friction(self, enabled):
         self.settings.tuning_enabled = enabled

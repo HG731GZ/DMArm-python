@@ -137,6 +137,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ui.mitButton.clicked.connect(lambda: self.command("mit"))
         ui.pvButton.clicked.connect(lambda: self.command("pv"))
         ui.gravityButton.clicked.connect(self.toggle_gravity)
+        ui.frictionToggleButton.clicked.connect(self.toggle_friction)
         ui.forceFeedbackButton.clicked.connect(self.toggle_force_feedback)
         ui.homeButton.clicked.connect(lambda: self.command("home"))
         ui.toolMitButton.clicked.connect(lambda: self.command("tool_mit"))
@@ -290,6 +291,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def toggle_gravity(self):
         self.command("gravity_off" if self.worker.state.gravity else "gravity_on")
+
+    def toggle_friction(self):
+        enabled = not self.friction_settings.enabled
+        self.friction_settings.enabled = enabled
+        self.ui.frictionToggleButton.setText("关闭摩擦补偿" if enabled else "开启摩擦补偿")
+        self.friction_dialog.update_friction_switch()
 
     def toggle_force_feedback(self):
         if self.worker.state.force_feedback:
