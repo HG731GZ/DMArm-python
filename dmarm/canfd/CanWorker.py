@@ -73,6 +73,9 @@ class Snapshot:
 
 
 class CanWorker(Thread):
+    managed_nodes = ALL
+    managed_name = "六轴和夹钳"
+
     def __init__(self, bus, listen_only, speed_limit, pose_period, *, queued_cycles, force_feedback_max_age, friction,
                  limits_warning,
                  force_requires_slave_follow=True, controller=None, slave_link=None):
@@ -141,7 +144,7 @@ class CanWorker(Thread):
                 tuple((m.mode_text, m.feedback) for m in self.bus.motors.values()),
                 self.message, self.bus.tx, self.bus.rx, self.bus.failed, self.bus.cycles,
                 self.bus.hz if self.streaming else 0.0,
-                min(m.feedback_at for m in self.bus.motors.values()), self.remote_action,
+                min(self.bus.motors[n].feedback_at for n in self.managed_nodes), self.remote_action,
                 self.tuning_axis, self.friction.joint_torques[self.tuning_axis - 1] if self.tuning_axis else 0.0,
                 self.friction.motion[self.tuning_axis - 1].stiction_gain if self.tuning_axis else 0.0,
             )
@@ -167,7 +170,7 @@ class CanWorker(Thread):
                     if node in JOINTS:
                         commands[node - 1] = self.bus.motors[node].joint_command_value(mode, data)
                 return replace(state, cycles=cycles, hz=hz, tx=tx, rx=rx, failed=failed, motors=motors,
-                               commands=tuple(commands), feedback_at=min(r[2] for r in records),
+                               commands=tuple(commands), feedback_at=min(records[n - 1][2] for n in self.managed_nodes),
                                joint_sample_at=min(r[2] for r in records[:6]), command_until=command.expires_at)
         return state if perf_counter() < state.command_until else None
 
@@ -312,7 +315,8 @@ class CanWorker(Thread):
 
     def invalidate_sample(self):
         self.joint_sample = None
-        self.friction.reset()
+        if self.friction is not None:
+            self.friction.reset()
         self.reset_velocity_filter()
 
     def confirm_cycle(self, expected):
@@ -327,12 +331,20 @@ class CanWorker(Thread):
             self.joint_sample = JointSample(tuple(self.bus.motors[n].feedback for n in JOINTS),
                                             tuple(self.bus.motors[n].feedback_at for n in JOINTS))
 
+    def refresh_cycle_feedback(self):
+        if self.bus.refresh_latest():
+            self.confirm_cycle(self.joint_feedback)
+        return min(self.bus.motors[n].feedback_at for n in (self.joint_feedback or self.targets))
+
+    def transmit_cycle(self, sampled_at, expires_at, wait_applied):
+        self.checkpoint()
+        has_tool = self.bus.cycle(self.targets, sampled_at, expires_at, wait_applied)
+        self.confirm_cycle(self.targets if has_tool else self.joint_feedback)
+
     def cycle(self, *, include_friction=True):
         ctl = self.controller
         motors = self.bus.motors
-        if self.bus.refresh_latest():
-            self.confirm_cycle(self.joint_feedback)
-        sampled_at = min(motors[n].feedback_at for n in (self.joint_feedback or self.targets))
+        sampled_at = self.refresh_cycle_feedback()
         if self.remote_action:
             self.update_remote()
         link = self.slave_link
@@ -363,13 +375,10 @@ class CanWorker(Thread):
         if remote is not None and (force_torque is not None or self.remote_action == "follow"):
             remote_link = self.force_link if force_torque is not None else self.remote_link
             expires_at = min(expires_at, perf_counter() + remote_link.timeout - (monotonic() - remote.received))
-        self.checkpoint()
         wait_applied = bool(self.current or (self.force_output_pending and force_torque is None))
         if force_torque is not None:
             self.force_output_pending = True
-        has_tool = self.bus.cycle(self.targets, sampled_at, expires_at, wait_applied)
-        expected = self.targets if has_tool else self.joint_feedback
-        self.confirm_cycle(expected)
+        self.transmit_cycle(sampled_at, expires_at, wait_applied)
         self.force_output_pending = force_torque is not None
 
     def check_enabled_feedback(self, nodes):
@@ -405,7 +414,11 @@ class CanWorker(Thread):
                 self.status(n)
             self.check_enabled_feedback(nodes)
         feedback = {n: self.bus.motors[n].feedback for n in nodes}
-        self.write_modes(value, nodes)
+        self.change_mode_from_feedback(value, feedback, include_friction=include_friction)
+
+    def change_mode_from_feedback(self, value, feedback, *, include_friction=True):
+        """用已取得的反馈直接交接模式，等新模式首帧确认。"""
+        self.write_modes(value, tuple(feedback))
         for n, fb in feedback.items():
             motor = self.bus.motors[n]
             if value == 2:
@@ -421,19 +434,14 @@ class CanWorker(Thread):
                                  for n, fb in feedback.items())
         self.log(f"换模前末帧至新模式首帧，最大原始角差 J{node} {degrees(angle_change):.3f}°")
 
-    def select_tuning_axis(self, node):
-        """先确认其余轴原位 PV 持位，再将所选轴交给 MIT；结束时锁住最后一轴。"""
-        if not self.state.can_tune:
-            self.report("摩擦调参需要六轴已使能并开始周期发送")
-            return
-        if node is not None and node not in JOINTS:
-            raise ValueError("摩擦调参只支持 J1～J6")
+    def hold_other_axes(self, node, *, latch_pv):
+        """锁住所选轴以外的关节。传入 None 时六轴均持位。"""
         motors = self.bus.motors
         self.clear_remote()
         self.clear_force_feedback()
         if self.bus.refresh_latest():
             self.confirm_cycle(self.joint_feedback)
-        if self.tuning_axis is None:
+        if latch_pv:
             # 刚进入时，已有 PV 轴也要撤去预设位或遥操作目标，锁存实测位置。
             self.set_positions({n: motors[n].feedback.position for n in JOINTS if motors[n].mode == 2})
         locking = tuple(n for n in JOINTS if n != node and motors[n].mode != 2)
@@ -441,12 +449,21 @@ class CanWorker(Thread):
             self.change_running_mode(locking, 2, include_friction=False)
         else:
             self.cycle(include_friction=False)
+
+    def select_tuning_axis(self, node):
+        """先确认其余轴原位 PV 持位，再将所选轴交给 MIT；结束时锁住最后一轴。"""
+        if not self.state.can_tune:
+            self.report("摩擦调参需要六轴已使能并开始周期发送")
+            return
+        if node is not None and node not in JOINTS:
+            raise ValueError("摩擦调参只支持 J1～J6")
+        self.hold_other_axes(node, latch_pv=self.tuning_axis is None)
         self.tuning_axis = node
         self.friction.settings.tuning_enabled = node is not None
         if node is not None:
             # 其余五轴已确认持位，从所选轴的首个 MIT 周期起开启该轴补偿。
             self.controller.gravity_on = True
-            if motors[node].mode == 1:
+            if self.bus.motors[node].mode == 1:
                 self.cycle()
             else:
                 self.change_running_mode((node,), 1)
@@ -673,7 +690,7 @@ class CanWorker(Thread):
             raise ZlgError("控制操作需要已启动且可发送的通道")
         if action in ("disable", "disable_all"):
             if action == "disable_all":
-                nodes = ALL
+                nodes = self.managed_nodes
             self.disable(set(nodes))
             return
         if action == "stop":
@@ -737,7 +754,7 @@ class CanWorker(Thread):
             missing = []
             differences = []
             enabled = set()
-            for node in ALL:
+            for node in self.managed_nodes:
                 try:
                     if node != 1:
                         self.mode(node)
@@ -754,18 +771,19 @@ class CanWorker(Thread):
             if differences:
                 message = "以下量程与设备回读不一致，本次编解码使用设备回读值。\n" + "\n".join(differences)
                 self.log(message)
-                self.limits_warning(message)
-            if enabled == set(ALL):
-                unsupported = [n for n, m in self.bus.motors.items()
-                               if m.mode not in (1, 2) and not (n == 7 and m.mode == 4)]
+                if self.limits_warning is not None:
+                    self.limits_warning(message)
+            if enabled == set(self.managed_nodes):
+                unsupported = [n for n in self.managed_nodes if self.bus.motors[n].mode not in (1, 2)
+                               and not (n == 7 and self.bus.motors[n].mode == 4)]
                 if unsupported:
                     self.report(f"节点 {unsupported} 的当前模式不支持周期发送")
                 else:
                     self.bus.request("adopt", (enabled,))
                     self.owned.update(enabled)
-                    self.report("六轴和夹钳均已使能，可直接开始发送")
+                    self.report(f"{self.managed_name}均已使能，可直接开始发送")
             else:
-                self.report("六轴和夹钳已读取" if not missing else f"待读取节点：{', '.join(missing)}")
+                self.report(f"{self.managed_name}已读取" if not missing else f"待读取节点：{', '.join(missing)}")
         elif action == "enable":
             self.enable(nodes)
         elif action in ("mit", "pv"):
@@ -848,9 +866,7 @@ class CanWorker(Thread):
             except OperationInterrupted:
                 self.log("普通操作已中断，处理停止请求")
                 # 部分使能或换模未核对时先逐轴失能；模式已知时由待处理的停止操作接管。
-                switching = self.current in ("lock", "unlock", "home", "mit", "pv", "sync", "follow",
-                                             "tune_axis", "tune_end")
-                if self.owned and (self.current == "enable" or (switching and not self.coherent)):
+                if self.owned and (self.current == "enable" or not self.coherent):
                     self.disable(self.owned.copy())
                     with self.cv:
                         if self.pending and self.pending[0] == "stop":

@@ -8,15 +8,14 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from dmarm import PROJECT_DIR
 from dmarm.canfd.CanConfig import (
-    CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S, POSITION_VELOCITY_PROFILES,
-    QUERY_TIMEOUT_S, create_raw_can_bus,
+    CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S as CAN_CYCLE_DELAY_S,
+    QUERY_TIMEOUT_S, VELOCITY_CALIBRATION_FILE, create_joint_can_bus,
 )
 from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker
-from dmarm.canfd.DMMotor import MotorVelocityCorrection
 from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import FreeSpaceParameters
 from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSettings
-from dmarm.control.Robot_UR import ArmModel, Robot_UR
+from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN, Robot_UR
 from dmarm.teleop.TeleopLog import TeleopLog
 from dmarm.teleop.TeleopPublisher import TeleopPublisher
 from dmarm.teleop.UdpClass import UdpClass
@@ -41,10 +40,10 @@ PYTHON_SWITCH_INTERVAL_S = 0.00025  # 主进程中控制、UDP、日志和界面
 
 # 按 J1～J6 排列，False 关闭该轴的重力分量，重启主窗生效。
 GRAVITY_AXES = (True, True, True, True, True, True)
-GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 电机侧重力矩倍率，无单位
+GRAVITY_GAIN = CAD_GRAVITY_GAIN  # J1～J6 的电机侧重力矩倍率，无单位
 
 VELOCITY_CALIBRATION_ENABLED = True  # 六轴反馈速度 v 的零偏和死区开关，位置差分估速独立运行
-VELOCITY_CALIBRATION_PATH = PROJECT_DIR / "config" / "velocity_calibration.json"  # 静止标定脚本写入，主端打开 CAN 时读取
+VELOCITY_CALIBRATION_PATH = VELOCITY_CALIBRATION_FILE  # 静止标定脚本写入，主端打开 CAN 时读取
 
 FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 逐轴保存摩擦参数，退出角位移用 rad，速度窗口用 rad/s
 FRICTION_DIRECTION_WINDOW_S = 0.08  # 起动判向的位置时间窗，也是同向再起前确认停稳的时长，单位 s
@@ -77,13 +76,7 @@ PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
 
 def create_can_bus(*, raw_velocity=False):
     """主窗口和静止标定使用相同的设备配置和周期收发进程。"""
-    bus = create_raw_can_bus(velocity_profiles=None if raw_velocity else POSITION_VELOCITY_PROFILES)
-    if not raw_velocity and (VELOCITY_CALIBRATION_ENABLED or VELOCITY_CALIBRATION_PATH.exists()):
-        corrections = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, JOINTS)
-        for node, correction in zip(JOINTS, corrections):
-            bus.motors[node].velocity_correction = correction
-            bus.motors[node].apply_velocity_correction = VELOCITY_CALIBRATION_ENABLED
-    return bus
+    return create_joint_can_bus(VELOCITY_CALIBRATION_PATH, VELOCITY_CALIBRATION_ENABLED, raw_velocity=raw_velocity)
 
 
 class MainWindow(QtWidgets.QMainWindow):

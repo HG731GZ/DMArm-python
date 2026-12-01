@@ -39,6 +39,7 @@ class USBCANFD:
                        enumerate(zip(MOTOR_MODELS, (*joint_torque_limits, None)), 1)}
         self.tx = self.rx = self.failed = 0
         self.on_feedback = None
+        self.log_frames = True  # 控制逐帧收发明细，设备状态和故障独立上报
 
     def open(self, listen_only=True):
         with ExitStack() as resources:
@@ -88,7 +89,7 @@ class USBCANFD:
             raise
         self.rx += len(frames)
         for frame in frames:
-            if log is not None:
+            if log is not None and self.log_frames:
                 log(f"RX {frame}")
             motor = self.motors.get(frame.can_id - 0x10)
             if motor is None or frame.extended or not frame.is_data or len(frame.data) != 8:
@@ -119,7 +120,7 @@ class USBCANFD:
         send_started = perf_counter()
         self.send(frames, queued=queued)
         sent_at = perf_counter()
-        if log is not None:
+        if log is not None and self.log_frames:
             for can_id, data in frames:
                 log(f"TX CAN FD 标准 ID=0x{can_id:X} BRS=1 长度={len(data)} {data.hex(' ').upper()}")
         missing = set(expected.items())

@@ -9,8 +9,10 @@ import sys
 def generate():
     project_dir = Path(__file__).resolve().parents[1]
     ui_dir = project_dir / "dmarm" / "ui"
-    for ui in (ui_dir / "Form1.ui", ui_dir / "ZeroDialog.ui", ui_dir / "FrictionDialog.ui",
-               project_dir / "MotorParamSet" / "MotorParamDialog.ui"):
+    for ui in (
+        ui_dir / "Form1.ui", ui_dir / "ZeroDialog.ui", ui_dir / "FrictionDialog.ui",
+        project_dir / "GravityCalibration" / "GravityDialog.ui", project_dir / "MotorParamSet" / "MotorParamDialog.ui",
+    ):
         name = ui.stem
         source = subprocess.check_output(
             [sys.executable, "-m", "PyQt5.uic.pyuic", f"{name}.ui"],

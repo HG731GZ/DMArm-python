@@ -1,8 +1,8 @@
-"""主端和单电机调参程序共用的 CAN FD 通道配置。"""
+"""主端和独立工具共用的 CAN FD 通道配置。"""
 
 from dmarm import PROJECT_DIR
 from .CanProcess import CanProcessBus, CanSession
-from .DMMotor import LIMITS, MOTOR_MODELS
+from .DMMotor import LIMITS, MOTOR_MODELS, MotorVelocityCorrection
 from .PositionVelocity import PositionVelocityFilter, VelocityFilterParameters
 from .USBCANFD import USBCANFD
 
@@ -22,6 +22,7 @@ POSITION_VELOCITY_PROFILES = {
     4310: VelocityFilterParameters(3.2e6, 0.60, 0.80),
     3507: VelocityFilterParameters(5.0e5, 0.50, 0.70),
 }
+VELOCITY_CALIBRATION_FILE = PROJECT_DIR / "config" / "velocity_calibration.json"
 
 
 def create_raw_can_bus(session_type=CanSession, *, velocity_profiles=None):
@@ -31,3 +32,15 @@ def create_raw_can_bus(session_type=CanSession, *, velocity_profiles=None):
         for motor, model in zip(device.motors.values(), MOTOR_MODELS):
             motor.velocity_filter = PositionVelocityFilter(velocity_profiles[model])
     return CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S, session_type)
+
+
+def create_joint_can_bus(calibration_path, apply_correction, *, raw_velocity=False):
+    """为六关节控制加载同一套估速参数和实机速度零偏。"""
+    bus = create_raw_can_bus(velocity_profiles=None if raw_velocity else POSITION_VELOCITY_PROFILES)
+    if not raw_velocity and (apply_correction or calibration_path.exists()):
+        joints = range(1, 7)
+        corrections = MotorVelocityCorrection.load_axes(calibration_path, joints)
+        for node, correction in zip(joints, corrections):
+            bus.motors[node].velocity_correction = correction
+            bus.motors[node].apply_velocity_correction = apply_correction
+    return bus

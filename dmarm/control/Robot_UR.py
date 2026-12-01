@@ -7,6 +7,7 @@ import pinocchio as pin
 # CAD 装配零位对应的控制侧 DH 角，按 J1～J6 排列，单位 rad。
 ASSEMBLY_DH_RAD = np.array((0, -np.pi / 2, 0, -np.pi / 2, 0, 0))
 CAD_LINKS = ("base_link", *(f"DH{i}" for i in range(1, 7)))
+CAD_GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 主端各轴的 CAD 重力前馈倍率
 
 
 class Robot_UR:
