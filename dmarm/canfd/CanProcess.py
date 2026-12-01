@@ -28,7 +28,7 @@ class CanProcessLost(RuntimeError):
 
 # 一份快照同时携带指令序号、真实整轮计数、收发计数以及七个节点的模式和反馈。
 HEADER = Struct("<QQdQQQ?")
-MOTOR = Struct("<B?4d3BH")
+MOTOR = Struct("<B?4d3B3H2dQd")
 IMAGE_SIZE = HEADER.size + 7 * MOTOR.size
 # 标定采样保留实际 CAN 轮号、节点、单调接收时刻及该节点的原始反馈帧。
 CAPTURED_FEEDBACK = Struct("<QBd8s")
@@ -86,7 +86,7 @@ class CanSession:
         for motor in bus.motors.values():
             fb = motor.feedback
             parts.append(MOTOR.pack(motor.mode or 0, fb is not None, motor.feedback_at,
-                                    *(fb if fb is not None else (0., 0., 0., 0, 0, 0, 0))))
+                                    *(fb if fb is not None else (0,) * len(Feedback._fields))))
         return b"".join(parts)
 
     def reply(self, status, value, logs=(), image=None):
@@ -262,6 +262,9 @@ class CanSession:
         else:
             raise ValueError(f"未知 CAN 操作 {op}")
 
+    def next_request(self):
+        return self.connection.recv()
+
     def loop(self, timer):
         awaiting = False
         needs_reply = False
@@ -276,7 +279,7 @@ class CanSession:
                 if not self.connection.poll(remaining):
                     continue
             if not awaiting and (self.active is None or self.connection.poll()):
-                op, epoch, args = self.connection.recv()
+                op, epoch, args = self.next_request()
                 self.request_epoch = epoch
                 if op != "cycle":
                     # 模式寄存器、停发及读写操作独占总线，旧模式指令到此作废。
@@ -335,9 +338,9 @@ class CanSession:
             awaiting = False
 
 
-def run_can(bus, connection, epoch, latest, delay, tool_interval, max_age):
+def run_can(bus, connection, epoch, latest, delay, tool_interval, max_age, session_type=CanSession):
     """在子进程内独占设备，控制端意外退出时对仍托管的节点执行失能回读。"""
-    session = CanSession(bus, connection, epoch, latest, delay, tool_interval, max_age)
+    session = session_type(bus, connection, epoch, latest, delay, tool_interval, max_age)
     try:
         with ExitStack() as resources:
             timer = None
@@ -362,12 +365,13 @@ def run_can(bus, connection, epoch, latest, delay, tool_interval, max_age):
 
 
 class CanProcessBus:
-    def __init__(self, device, cycle_delay, tool_update_cycles, command_max_age):
+    def __init__(self, device, cycle_delay, tool_update_cycles, command_max_age, session_type=CanSession):
         if not isfinite(cycle_delay) or cycle_delay < 0 or not isfinite(command_max_age) or command_max_age <= 0:
             raise ValueError("CAN 轮间等待须非负，指令有效期须为正的有限秒数")
         if type(tool_update_cycles) is not int or tool_update_cycles < 1:
             raise ValueError("夹钳发送间隔必须为正整数（轮）")
         self.device = device
+        self.session_type = session_type
         self.motors = device.motors
         self.timeout = device.timeout
         self.cycle_delay, self.tool_update_cycles = cycle_delay, tool_update_cycles
@@ -458,7 +462,8 @@ class CanProcessBus:
         self.connection, child = self.context.Pipe()
         self.process = self.context.Process(name="DMArm-CAN-FD", target=run_can,
                                             args=(self.device, child, self.epoch, self.latest,
-                                                  self.cycle_delay, self.tool_update_cycles, self.command_max_age))
+                                                  self.cycle_delay, self.tool_update_cycles, self.command_max_age,
+                                                  self.session_type))
         try:
             self.process.start()
         except (OSError, RuntimeError) as error:

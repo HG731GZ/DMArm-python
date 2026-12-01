@@ -59,21 +59,28 @@ class FrictionDialog(QtWidgets.QDialog):
         index = self.node - 1
         params = self.settings.axes[index]
         _, speed_limit, torque_limit = LIMITS[MOTOR_MODELS[index]]
-        self.speed_per_code = speed_limit / VELOCITY_HALF_RANGE_CODES / abs(Robot_UR.ratio[index])
         for name, box in self.fields.items():
+            if name in self.speed_labels:
+                continue
             with QtCore.QSignalBlocker(box):
-                value = getattr(params, name)
                 if box in (self.ui.assistBox, self.ui.limitBox):
                     box.setMaximum(torque_limit)
                     box.setSingleStep(self.torque_steps[index])
-                if name in self.speed_labels:
-                    box.setMaximum(VELOCITY_HALF_RANGE_CODES)
-                    code = round(value / self.speed_per_code)
-                    box.setValue(code)
-                    self.show_speed_limit(name, code, value)
-                else:
-                    box.setValue(value)
+                box.setValue(getattr(params, name))
+        self.set_speed_range(speed_limit)
         self.update_state(self.state)
+
+    def set_speed_range(self, vmax):
+        index = self.node - 1
+        self.vmax = vmax
+        self.speed_per_code = vmax / VELOCITY_HALF_RANGE_CODES / abs(Robot_UR.ratio[index])
+        for name in self.speed_labels:
+            box = self.fields[name]
+            value = getattr(self.settings.axes[index], name)
+            with QtCore.QSignalBlocker(box):
+                box.setMaximum(VELOCITY_HALF_RANGE_CODES)
+                box.setValue(round(value / self.speed_per_code))
+            self.show_speed_limit(name, box.value(), value)
 
     def show_speed_limit(self, field, code, active_speed):
         speed = code * self.speed_per_code
@@ -158,7 +165,9 @@ class FrictionDialog(QtWidgets.QDialog):
         index = self.node - 1
         fb = state.motors[index][1] if state and state.opened and not state.faulted else None
         if fb:
-            velocity = fb.velocity / Robot_UR.ratio[index] if fb.velocity else 0.0
+            if self.vmax != fb.vmax:
+                self.set_speed_range(fb.vmax)
+            velocity = fb.velocity / Robot_UR.ratio[index]
             magnitude = abs(velocity) / self.speed_per_code
             ui.speedValue.setText(f"{fb.velocity_code} 码　{velocity:.5f} rad/s　幅值 {magnitude:g} 码")
         else:

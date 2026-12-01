@@ -38,6 +38,7 @@ class USBCANFD:
         self.motors = {i: DMMotor(i, model, limit) for i, (model, limit) in
                        enumerate(zip(MOTOR_MODELS, (*joint_torque_limits, None)), 1)}
         self.tx = self.rx = self.failed = 0
+        self.on_feedback = None
 
     def open(self, listen_only=True):
         with ExitStack() as resources:
@@ -49,6 +50,8 @@ class USBCANFD:
             description = backend.configure(listen_only)
             backend.start()
             self.started = True
+            for motor in self.motors.values():
+                motor.reset_velocity_filter()
             if not listen_only:
                 backend.clear_transmit_queue()
         except Exception:
@@ -90,9 +93,12 @@ class USBCANFD:
             motor = self.motors.get(frame.can_id - 0x10)
             if motor is None or frame.extended or not frame.is_data or len(frame.data) != 8:
                 continue
-            kind = motor.accept(frame.data, expected.get(motor.node) if expected else None)
+            kind = motor.accept(frame.data, expected.get(motor.node) if expected else None,
+                                timestamp_us=frame.timestamp)
             if kind is not None:
                 replies[motor.node, kind] = frame.data
+                if kind is Read.STATUS and self.on_feedback is not None:
+                    self.on_feedback(motor)
         return replies
 
     def exchange(self, frames, expected, checkpoint, log=None, *, disabling=False, queued=False):
@@ -105,6 +111,11 @@ class USBCANFD:
                 self.send(frames)
             raise
         checkpoint()
+        zero_motor = None
+        if len(frames) == 1 and frames[0][1] == b"\xff" * 7 + b"\xfe":
+            # 设零应答处于坐标交接处。差分区间从随后单独回读的新位置开始。
+            zero_motor = self.motors[frames[0][0] & 0xFF]
+            zero_motor.reset_velocity_filter()
         send_started = perf_counter()
         self.send(frames, queued=queued)
         sent_at = perf_counter()
@@ -127,6 +138,8 @@ class USBCANFD:
             replies.update(arrived)
             missing.difference_update(arrived)
             if not missing:
+                if zero_motor is not None:
+                    zero_motor.reset_velocity_filter()
                 return replies
         self.failed += len(missing)
         detail = "、".join(f"ID {node} {kind.value}" for node, kind in sorted(missing))

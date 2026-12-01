@@ -110,7 +110,7 @@ def decode_capture(frames, motors, sample_from):
         ratio = Robot_UR.ratio[node - 1]
         # 原始角度不折返，避免跨越 ±π 时把一个位置码的波动算成整圈。
         samples.append(Sample(round_index + 1, received - sample_from, node,
-                              motor.feedback_velocity_code(data), feedback.velocity / ratio,
+                              motor.feedback_velocity_code(data), feedback.frame_velocity / ratio,
                               feedback.position / ratio, can_cycle))
     return samples
 

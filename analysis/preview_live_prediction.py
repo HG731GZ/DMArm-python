@@ -24,6 +24,24 @@ from dmarm.teleop.UdpClass import MasterCommand, SlaveFrame
 from dmarm.teleop.UdpProtocol import FeedbackTiming, master_payload
 
 
+def read_motor_feedback(row, name):
+    prefix = f"master_{name}_motor_"
+
+    def recorded_int(field):
+        # 旧采集文件可能缺原始码和板卡时刻，预览输出保留这些字段的空值。
+        value = row.get(prefix + field)
+        return None if value in (None, "NULL") else int(value)
+
+    return Feedback(
+        float(row[prefix + "position_rad"]), float(row[prefix + "velocity_rad_s"]),
+        float(row[prefix + "torque_nm"]), 0, 0, int(row[prefix + "status"]),
+        recorded_int("position_code"), recorded_int("velocity_code"), recorded_int("torque_code"),
+        float(row.get(prefix + "position_velocity_rad_s", "nan")),
+        float(row.get(prefix + "position_velocity_weight", 0)),
+        recorded_int("rx_timestamp_us"), float(row.get(prefix + "vmax_rad_s", "nan")),
+    )
+
+
 def main():
     parser = argparse.ArgumentParser(description="按当前控制参数离线预览已有轨迹；不连接 CAN 或 UDP。")
     parser.add_argument("source", type=Path, help="输入遥操作日志")
@@ -91,10 +109,7 @@ def main():
                                    received, float(wall), int(raw["slave_generation"][k]),
                                    timing, int(src["t4_us"]) if timing else None)
                 previous_key = frame_key
-            feedback = tuple(Feedback(float(raw[f"master_j{i}_motor_position_rad"][k]),
-                                      float(raw[f"master_j{i}_motor_velocity_rad_s"][k]),
-                                      float(raw[f"master_j{i}_motor_torque_nm"][k]), 0, 0,
-                                      int(raw[f"master_j{i}_motor_status"][k])) for i in range(1, 7))
+            feedback = tuple(read_motor_feedback(src, f"j{i}") for i in range(1, 7))
             begin = perf_counter()
             ctl.update_velocity_error(feedback, frame.dq, float(now), settings.FORCE_FEEDBACK_MAX_AGE_S)
             if args.prediction and frame.received >= history[0].sent_at:
@@ -107,10 +122,7 @@ def main():
                                       -ctl.force_limit, ctl.force_limit)
                 evaluated[k] = True
             elapsed.append(perf_counter() - begin)
-            grip = Feedback(float(raw["master_gripper_motor_position_rad"][k]),
-                            float(raw["master_gripper_motor_velocity_rad_s"][k]),
-                            float(raw["master_gripper_motor_torque_nm"][k]), 0, 0,
-                            int(raw["master_gripper_motor_status"][k]))
+            grip = read_motor_feedback(src, "gripper")
             # 候选力矩写入真实日志序列化入口；开关状态及 MIT 指令列保留原日志，不代表预览力矩已实际输出。
             state = SimpleNamespace(opened=True, faulted=False,
                 feedback_at=float(now - raw["master_feedback_max_age_ms"][k] / 1000),

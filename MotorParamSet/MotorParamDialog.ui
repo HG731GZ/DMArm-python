@@ -53,6 +53,10 @@
       <item row="3" column="1"><widget class="QLineEdit" name="position"><property name="readOnly"><bool>true</bool></property></widget></item>
       <item row="4" column="0"><widget class="QLabel" name="motorStatusLabel"><property name="text"><string>电机状态</string></property></widget></item>
       <item row="4" column="1"><widget class="QLineEdit" name="motorStatus"><property name="readOnly"><bool>true</bool></property></widget></item>
+      <item row="5" column="0"><widget class="QLabel" name="velocityLabel"><property name="text"><string>当前速度 (rad/s)</string></property></widget></item>
+      <item row="5" column="1"><widget class="QLineEdit" name="velocity"><property name="readOnly"><bool>true</bool></property></widget></item>
+      <item row="6" column="0"><widget class="QLabel" name="torqueLabel"><property name="text"><string>当前力矩 (N·m)</string></property></widget></item>
+      <item row="6" column="1"><widget class="QLineEdit" name="torque"><property name="readOnly"><bool>true</bool></property></widget></item>
      </layout>
     </widget></item>
    </layout></item>
@@ -61,6 +65,30 @@
    </layout></item>
    <item><layout class="QHBoxLayout" name="motorActions">
     <item><widget class="QPushButton" name="enableButton"><property name="text"><string>使能</string></property></widget></item><item><widget class="QPushButton" name="disableButton"><property name="text"><string>失能</string></property></widget></item><item><widget class="QPushButton" name="zeroButton"><property name="text"><string>当前位置设零</string></property></widget></item>
+   </layout></item>
+   <item><widget class="QGroupBox" name="commandGroup">
+    <property name="title"><string>运动指令（按电机回读模式发送）</string></property>
+    <layout class="QGridLayout" name="commandLayout">
+      <item row="0" column="0"><widget class="QLabel" name="cmdPositionLabel"><property name="text"><string>目标位置 (rad)</string></property></widget></item>
+      <item row="1" column="0"><widget class="QLineEdit" name="cmdPosition"><property name="text"><string>0</string></property></widget></item>
+      <item row="0" column="1"><widget class="QLabel" name="cmdVelocityLabel"><property name="text"><string>目标速度 / PV 限速 (rad/s)</string></property></widget></item>
+      <item row="1" column="1"><widget class="QLineEdit" name="cmdVelocity"><property name="text"><string>0</string></property></widget></item>
+      <item row="0" column="2"><widget class="QLabel" name="cmdTorqueLabel"><property name="text"><string>MIT 力矩 (N·m)</string></property></widget></item>
+      <item row="1" column="2"><widget class="QLineEdit" name="cmdTorque"><property name="text"><string>0</string></property></widget></item>
+      <item row="2" column="0"><widget class="QLabel" name="cmdKpLabel"><property name="text"><string>MIT Kp</string></property></widget></item>
+      <item row="3" column="0"><widget class="QLineEdit" name="cmdKp"><property name="text"><string>0</string></property></widget></item>
+      <item row="2" column="1"><widget class="QLabel" name="cmdKdLabel"><property name="text"><string>MIT Kd</string></property></widget></item>
+      <item row="3" column="1"><widget class="QLineEdit" name="cmdKd"><property name="text"><string>0</string></property></widget></item>
+      <item row="2" column="2"><widget class="QLabel" name="frequencyLabel"><property name="text"><string>持续发送频率 (Hz)</string></property></widget></item>
+      <item row="3" column="2"><widget class="QComboBox" name="frequencyBox"><item><property name="text"><string>800</string></property></item><item><property name="text"><string>900</string></property></item><item><property name="text"><string>1000</string></property></item></widget></item>
+      <item row="4" column="0"><widget class="QPushButton" name="onceButton"><property name="text"><string>单次发送</string></property></widget></item>
+      <item row="4" column="1"><widget class="QPushButton" name="streamButton"><property name="text"><string>开始持续发送</string></property></widget></item>
+      <item row="4" column="2"><widget class="QLabel" name="rateLabel"><property name="text"><string>实测 — Hz</string></property></widget></item>
+    </layout>
+   </widget></item>
+   <item><layout class="QHBoxLayout" name="recordLayout">
+    <item><widget class="QPushButton" name="recordButton"><property name="text"><string>开启记录</string></property></widget></item>
+    <item><widget class="QLabel" name="recordLabel"><property name="text"><string>未记录</string></property></widget></item>
    </layout></item>
    <item><widget class="QLabel" name="message"><property name="text"><string>选择电机后读取参数。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
   </layout>

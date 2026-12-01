@@ -19,7 +19,9 @@ def joint_columns(side, quantity):
 
 
 MOTOR_NAMES = (*[f"j{n}" for n in JOINTS], "gripper")
-MOTOR_FIELDS = ("position_rad", "velocity_rad_s", "torque_nm", "status")
+MOTOR_FIELDS = ("position_rad", "velocity_rad_s", "torque_nm", "status",
+                "position_code", "velocity_code", "torque_code", "position_velocity_rad_s",
+                "position_velocity_weight", "rx_timestamp_us", "vmax_rad_s", "selected_velocity_rad_s")
 SLAVE_COLUMNS = (
     "slave_received_unix_s", "slave_generation", "slave_mode",
     "slave_gripper_open", "slave_gripper_current_raw", "slave_gripper_position_raw",
@@ -93,7 +95,9 @@ class TeleopSample(NamedTuple):
             if fb is None:
                 row.extend((None,) * len(MOTOR_FIELDS))
             else:
-                row.extend((fb.position, fb.velocity, fb.torque, fb.status))
+                row.extend((fb.position, fb.frame_velocity, fb.torque, fb.status,
+                            fb.position_code, fb.velocity_code, fb.torque_code, fb.position_velocity,
+                            fb.position_velocity_weight, fb.rx_timestamp_us, fb.vmax, fb.velocity))
         grip = state.motors[6][1]
         row.append(grip.grip_force if grip is not None else None)
         for (mode, _), command in zip(state.motors, state.commands):

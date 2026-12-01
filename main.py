@@ -8,7 +8,8 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 
 from dmarm import PROJECT_DIR
 from dmarm.canfd.CanConfig import (
-    CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S, QUERY_TIMEOUT_S, create_raw_can_bus,
+    CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S, POSITION_VELOCITY_PROFILES,
+    QUERY_TIMEOUT_S, create_raw_can_bus,
 )
 from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker
 from dmarm.canfd.DMMotor import MotorVelocityCorrection
@@ -42,7 +43,7 @@ PYTHON_SWITCH_INTERVAL_S = 0.00025  # 主进程中控制、UDP、日志和界面
 GRAVITY_AXES = (True, True, True, True, True, True)
 GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 电机侧重力矩倍率，无单位
 
-VELOCITY_CALIBRATION_ENABLED = True  # 六轴实测速度校准开关，True 应用零偏和死区，False 使用中心码直接换算值
+VELOCITY_CALIBRATION_ENABLED = True  # 六轴反馈速度 v 的零偏和死区开关，位置差分估速独立运行
 VELOCITY_CALIBRATION_PATH = PROJECT_DIR / "config" / "velocity_calibration.json"  # 静止标定脚本写入，主端打开 CAN 时读取
 
 FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 调参窗口实时保存六轴参数，速度用 rad/s
@@ -76,7 +77,7 @@ PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
 
 def create_can_bus(*, raw_velocity=False):
     """主窗口和静止标定使用相同的设备配置和周期收发进程。"""
-    bus = create_raw_can_bus()
+    bus = create_raw_can_bus(velocity_profiles=None if raw_velocity else POSITION_VELOCITY_PROFILES)
     if VELOCITY_CALIBRATION_ENABLED and not raw_velocity:
         corrections = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, Robot_UR.ratio)
         for node, correction in zip(JOINTS, corrections):

@@ -1,5 +1,6 @@
 __pycache__/
 /.idea/
 /logs/*
+/MotorParamSet/log/
 !/logs/dataproc.m
 !/logs/字段说明.md

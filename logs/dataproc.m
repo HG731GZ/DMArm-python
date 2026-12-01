@@ -12,9 +12,10 @@ logOpts = detectImportOptions(logPath, 'Delimiter', ',', 'Encoding', 'UTF-8', ..
 logOpts.DataLines = [2 Inf];
 logNames = logOpts.VariableNames;
 
-% 业务数值的缺失采样保留为 NaN；v2 整数列直接按 uint64 读取，缺失填零。
+% 业务数值按 double 读取，保留原始电机码值的整数精度，缺失采样填 NaN。
+% v2 的会话、序号和时间戳按 uint64 读取，缺失填零。
 logOpts = setvartype(logOpts, logNames, 'double');
-logOpts = setvaropts(logOpts, logNames, 'TreatAsMissing', {'NULL', 'nan', 'NaN'});
+logOpts = setvaropts(logOpts, logNames, 'TreatAsMissing', {'NULL', 'nan', 'NaN'}, 'FillValue', NaN);
 udpNames = logNames(endsWith(logNames, {'_session', '_seq', '_us'}));
 if ~isempty(udpNames)
     logOpts = setvartype(logOpts, udpNames, 'uint64');
@@ -28,11 +29,12 @@ for logIndex = 1:numel(logNames)
     logParts = regexp(logName, '^(master|slave)_j([1-6])_(.+)$', 'tokens', 'once');
 
     if isempty(logParts)
-        % 非六轴字段直接使用原名。
+        % 非六轴字段直接使用原名，包括 master_gripper_motor_*_code。
         assignin('base', logName, logTable.(logName));
 
     elseif strcmp(logParts{2}, '1')
         % 遇到 J1 时，一次取出同一字段的 J1～J6，按轴号排成六列。
+        % 原始反馈码按此规则导入为 master_motor_position_code、master_motor_velocity_code 和 master_motor_torque_code。
         logGroup = [logParts{1} '_' logParts{3}];
         logColumns = cell(1, 6);
         for logAxis = 1:6

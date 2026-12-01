@@ -1,8 +1,9 @@
 """主端和单电机调参程序共用的 CAN FD 通道配置。"""
 
 from dmarm import PROJECT_DIR
-from .CanProcess import CanProcessBus
+from .CanProcess import CanProcessBus, CanSession
 from .DMMotor import LIMITS, MOTOR_MODELS
+from .PositionVelocity import PositionVelocityFilter, VelocityFilterParameters
 from .USBCANFD import USBCANFD
 
 CANFD_DEVICE_INDEX = 0  # ZLG 设备索引，从 0 起
@@ -14,9 +15,19 @@ CAN_COMMAND_MAX_AGE_S = 0.50  # 从控制所用六轴反馈起算的指令有效
 TOOL_UPDATE_CYCLES = 50  # 每隔多少轮 CAN FD 周期发送一次夹钳指令，取正整数；1 表示每轮都发
 # 六关节 MIT 指令的软件力矩上限取各自协议 T_MAX 的 95%，单位 N·m。
 MOTOR_OUTPUT_TORQUE_LIMIT_NM = tuple(0.95 * LIMITS[model][2] for model in MOTOR_MODELS[:6])
+# 各型号依次为白加速度谱密度与位置测量方差之比（s⁻³）、开始和完成交接的 Vmax 比例。
+# 12 月 1 日六轴位置码日志定参。3507 仅有低速夹钳样本，交接比例暂用 50%～70%。
+POSITION_VELOCITY_PROFILES = {
+    4340: VelocityFilterParameters(6.3e5, 0.50, 0.70),
+    4310: VelocityFilterParameters(3.2e6, 0.60, 0.80),
+    3507: VelocityFilterParameters(5.0e5, 0.50, 0.70),
+}
 
 
-def create_raw_can_bus():
+def create_raw_can_bus(session_type=CanSession, *, velocity_profiles=None):
     device = USBCANFD(ZLG_SDK_DIR, CANFD_DEVICE_INDEX, CANFD_CHANNEL_INDEX,
                       QUERY_TIMEOUT_S, joint_torque_limits=MOTOR_OUTPUT_TORQUE_LIMIT_NM)
-    return CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S)
+    if velocity_profiles is not None:
+        for motor, model in zip(device.motors.values(), MOTOR_MODELS):
+            motor.velocity_filter = PositionVelocityFilter(velocity_profiles[model])
+    return CanProcessBus(device, CAN_CYCLE_DELAY_S, TOOL_UPDATE_CYCLES, CAN_COMMAND_MAX_AGE_S, session_type)
