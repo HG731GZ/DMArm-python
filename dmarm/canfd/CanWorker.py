@@ -64,6 +64,7 @@ class Snapshot:
     remote_action: str
     tuning_axis: int | None
     tuning_friction_nm: float
+    tuning_stiction_gain: float
 
     @property
     def can_tune(self):
@@ -73,9 +74,11 @@ class Snapshot:
 
 class CanWorker(Thread):
     def __init__(self, bus, listen_only, speed_limit, pose_period, *, queued_cycles, force_feedback_max_age, friction,
+                 limits_warning,
                  force_requires_slave_follow=True, controller=None, slave_link=None):
         super().__init__(name="DMArm-Control")
         self.bus = bus
+        self.limits_warning = limits_warning
         self.controller = controller
         self.friction = friction
         self.tuning_axis = None
@@ -140,6 +143,7 @@ class CanWorker(Thread):
                 self.bus.hz if self.streaming else 0.0,
                 min(m.feedback_at for m in self.bus.motors.values()), self.remote_action,
                 self.tuning_axis, self.friction.joint_torques[self.tuning_axis - 1] if self.tuning_axis else 0.0,
+                self.friction.motion[self.tuning_axis - 1].stiction_gain if self.tuning_axis else 0.0,
             )
 
     def snapshot(self):
@@ -340,8 +344,9 @@ class CanWorker(Thread):
             feedback = tuple(motors[n].feedback for n in JOINTS)
             torques = ctl.gravity_commands(feedback)
             settings = self.friction.settings
-            if include_friction and settings.enabled and (self.tuning_axis is None or settings.tuning_enabled):
-                torques += self.friction.motor_torques(feedback, sampled_at)
+            friction_enabled = settings.enabled if self.tuning_axis is None else settings.tuning_enabled
+            if include_friction and friction_enabled:
+                torques += self.friction.motor_torques(feedback, sampled_at, self.tuning_axis)
             else:
                 self.friction.reset()
             if force_torque is not None:
@@ -437,8 +442,9 @@ class CanWorker(Thread):
         else:
             self.cycle(include_friction=False)
         self.tuning_axis = node
+        self.friction.settings.tuning_enabled = node is not None
         if node is not None:
-            # 五轴持位已确认，所选轴从首个 MIT 周期起使用调参窗口的补偿开关。
+            # 其余五轴已确认持位，从所选轴的首个 MIT 周期起开启该轴补偿。
             self.controller.gravity_on = True
             if motors[node].mode == 1:
                 self.cycle()
@@ -729,12 +735,14 @@ class CanWorker(Thread):
             self.mode(1)
             self.first_read = True
             missing = []
+            differences = []
             enabled = set()
             for node in ALL:
                 try:
                     if node != 1:
                         self.mode(node)
                     self.bus.read_limits(node, self.checkpoint)
+                    differences.extend(self.bus.motors[node].limit_mismatches())
                     status = self.status(node).status
                     if status == 0:
                         self.verified.add(node)
@@ -743,6 +751,10 @@ class CanWorker(Thread):
                 except (ZlgError, OSError) as error:
                     missing.append(str(node))
                     self.log(str(error))
+            if differences:
+                message = "以下量程与设备回读不一致，本次编解码使用设备回读值。\n" + "\n".join(differences)
+                self.log(message)
+                self.limits_warning(message)
             if enabled == set(ALL):
                 unsupported = [n for n, m in self.bus.motors.items()
                                if m.mode not in (1, 2) and not (n == 7 and m.mode == 4)]

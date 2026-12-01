@@ -36,7 +36,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
       <layout class="QHBoxLayout" name="deviceGroupLayout">
        <item>
         <widget class="QPushButton" name="openButton">
-         <property name="toolTip"><string>周期发送期间请先停止发送。关闭设备只释放 CAN FD 适配器。</string></property>
+         <property name="toolTip"><string>打开后回读六轴和夹钳的量程，与预设或校准记录不符时弹窗提示。只听模式仅接收报文。关闭前请先停止周期发送。</string></property>
          <property name="text">
           <string>打开设备</string>
          </property>
@@ -51,7 +51,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
        <item>
         <widget class="QPushButton" name="readAllButton">
          <property name="text"><string>刷新状态</string></property>
-         <property name="toolTip"><string>先收到 J1 模式应答，再逐台读取模式和状态。</string></property>
+         <property name="toolTip"><string>逐台读取模式、量程和状态，并核对预设及校准记录。</string></property>
          <property name="enabled"><bool>false</bool></property>
         </widget>
        </item>
@@ -795,13 +795,13 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
          <item row="1" column="4">
           <widget class="QPushButton" name="frictionToggleButton">
            <property name="text"><string>开启摩擦补偿</string></property>
-           <property name="toolTip"><string>控制常规运行和单轴调参的摩擦补偿。开启后，使用重力补偿的 MIT 关节可叠加低速助力和随速补偿。</string></property>
+           <property name="toolTip"><string>控制常规运行的摩擦补偿。开启后，使用重力补偿的 MIT 关节可叠加起动助力和随速补偿。同向减速回到低速窗口时仅保留随速项。</string></property>
           </widget>
          </item>
          <item row="1" column="5">
           <widget class="QPushButton" name="frictionButton">
            <property name="text"><string>摩擦补偿调参</string></property>
-           <property name="toolTip"><string>查看六轴 UME 参数。在线调参时所选轴使用 MIT，其余五轴按实测位置 PV 锁定。</string></property>
+           <property name="toolTip"><string>打开调参窗口时关闭全局摩擦补偿。单轴调参时所选轴使用 MIT，其余五轴按实测位置 PV 持位。</string></property>
           </widget>
          </item>
          <item row="1" column="3">

@@ -22,14 +22,14 @@ from dmarm.canfd.DMMotor import JOINT_VELOCITY_ZERO_CODE, MODE_NAMES, VELOCITY_C
 from dmarm.canfd.USBCANFD import uninterrupted
 from dmarm.canfd.zlgcan import ZlgError
 from dmarm.control.Robot_UR import Robot_UR
-from main import CAN_CYCLE_DELAY_S, CANFD_USE_TX_QUEUE, VELOCITY_CALIBRATION_PATH, create_can_bus
+from main import CANFD_USE_TX_QUEUE, VELOCITY_CALIBRATION_PATH, create_can_bus
 
 
 # CAN FD 设备、发送队列、轮间隔及指令时限共用 main.py 的配置。
 SETTLE_TIME_S = 5.0  # 已持续发送空指令、预留给机械臂静置的时间，单位 s
 SAMPLE_DURATION_S = 20.0  # 静置后正式采样的时长，单位 s
-DEADBAND_PERCENTILE = 99.0  # 取去偏后绝对速度的百分位数作为对称死区半宽，单位 %
-MAX_STILL_POSITION_SPAN_RAD = 0.002  # 逐轴静止核对阈值，位置峰峰值超出时在结果中标记，单位 rad
+DEADBAND_PERCENTILE = 99.0  # 取速度码与中位码之差的绝对值百分位数作为对称死区半宽，单位 %
+MAX_STILL_POSITION_SPAN_CODES = 10  # 逐轴静止核对阈值，单位为 16 位位置反馈码
 OUTPUT_DIR = PROJECT_DIR / "logs" / "velocity_calibration"  # 原始反馈按采集时间分目录保存
 
 
@@ -41,6 +41,7 @@ class Sample(NamedTuple):
     joint_velocity_rad_s: float
     joint_position_rad: float
     can_cycle: int
+    position_code: int
 
 
 def disable_joints(bus, nodes):
@@ -53,13 +54,14 @@ def disable_joints(bus, nodes):
 
 
 def prepare_mit(bus):
-    """在失能状态下将需要换模的关节切到 MIT，并核对模式回读。"""
+    """逐轴回读采样量程，在失能状态下将需要换模的关节切到 MIT。"""
     enabled, switching = [], []
+    limits = {}
     for node in JOINTS:
         mode = bus.read(node, Read.MODE, uninterrupted)
         if mode not in MODE_NAMES:
             raise ZlgError(f"J{node} 模式寄存器值 {mode} 未识别")
-        bus.read_limits(node, uninterrupted)
+        limits[node] = bus.read_limits(node, uninterrupted)
         feedback = bus.read(node, Read.STATUS, uninterrupted)
         if feedback.status == 1:
             enabled.append(node)
@@ -71,6 +73,7 @@ def prepare_mit(bus):
         disable_joints(bus, enabled)
     if switching:
         bus.request("modes", (1, tuple(switching), {}))
+    return limits
 
 
 def capture(bus):
@@ -110,13 +113,13 @@ def decode_capture(frames, motors, sample_from):
         ratio = Robot_UR.ratio[node - 1]
         # 原始角度不折返，避免跨越 ±π 时把一个位置码的波动算成整圈。
         samples.append(Sample(round_index + 1, received - sample_from, node,
-                              motor.feedback_velocity_code(data), feedback.frame_velocity / ratio,
-                              feedback.position / ratio, can_cycle))
+                              feedback.velocity_code, feedback.frame_velocity / ratio,
+                              feedback.position / ratio, can_cycle, feedback.position_code))
     return samples
 
 
-def save_results(directory, samples):
-    """保存逐帧反馈和关节侧统计量，速度零偏已按当前反馈中心码换算。"""
+def save_results(directory, samples, limits):
+    """将逐帧反馈存入 CSV，将速度校正参数和对应量程存入 JSON。"""
     samples_path = directory / "samples.csv"
     with samples_path.open("w", encoding="utf-8-sig", newline="") as output:
         writer = csv.writer(output)
@@ -125,26 +128,20 @@ def save_results(directory, samples):
     axes = {}
     for node in JOINTS:
         rows = [sample for sample in samples if sample.joint_id == node]
-        speed = np.array([sample.joint_velocity_rad_s for sample in rows])
-        bias = float(np.median(speed))
-        deadband = float(np.percentile(np.abs(speed - bias), DEADBAND_PERCENTILE, method="higher"))
-        median_code = float(np.median([sample.velocity_code for sample in rows]))
-        span = float(np.ptp([sample.joint_position_rad for sample in rows]))
-        still = span <= MAX_STILL_POSITION_SPAN_RAD
-        axes[f"J{node}"] = dict(median_velocity_code=median_code, velocity_bias_rad_s=bias,
-                                velocity_deadband_rad_s=deadband, position_span_rad=span,
-                                position_within_limit=still)
-        print(f"J{node}  中位码 {median_code:g}  零偏 {bias:+.6f} rad/s  死区 ±{deadband:.6f} rad/s"
-              f"  位置峰峰值 {span:.6f} rad" + ("" if still else "  超出静止阈值，建议复采"))
+        codes = np.array([sample.velocity_code for sample in rows])
+        median_code = float(np.median(codes))
+        bias = median_code - JOINT_VELOCITY_ZERO_CODE
+        deadband = float(np.percentile(np.abs(codes - median_code), DEADBAND_PERCENTILE, method="higher"))
+        span = int(np.ptp([sample.position_code for sample in rows]))
+        still = span <= MAX_STILL_POSITION_SPAN_CODES
+        pmax, vmax, _ = limits[node]
+        axes[f"J{node}"] = dict(pmax_rad=pmax, vmax_rad_s=vmax,
+                                velocity_bias_codes=bias, velocity_deadband_codes=deadband)
+        print(f"J{node}  Vmax {vmax:g} rad/s  中位码 {median_code:g}  零偏 {bias:+g} 码  死区 ±{deadband:g} 码"
+              f"  位置峰峰值 {span} 码" + ("" if still else "  超出静止阈值，建议复采"))
     count = len(samples) // len(JOINTS)
     mean_cycle_hz = count / SAMPLE_DURATION_S
     result = dict(velocity_frame=VELOCITY_CALIBRATION_FRAME, feedback_zero_code=JOINT_VELOCITY_ZERO_CODE,
-                  sample_run=directory.name,
-                  settle_time_s=SETTLE_TIME_S, sample_duration_s=SAMPLE_DURATION_S,
-                  can_cycle_delay_s=CAN_CYCLE_DELAY_S, can_tx_queue=CANFD_USE_TX_QUEUE,
-                  first_can_cycle=samples[0].can_cycle, last_can_cycle=samples[-1].can_cycle,
-                  sample_count_per_joint=count, mean_cycle_hz=mean_cycle_hz,
-                  deadband_percentile=DEADBAND_PERCENTILE, max_still_position_span_rad=MAX_STILL_POSITION_SPAN_RAD,
                   axes=axes)
     # 在配置目录写完临时文件后一次替换，主端打开时总能读到完整的一组参数。
     output = NamedTemporaryFile(mode="w", encoding="utf-8", dir=VELOCITY_CALIBRATION_PATH.parent,
@@ -164,8 +161,8 @@ def save_results(directory, samples):
 def main():
     if not (0 <= SETTLE_TIME_S < inf and 0 < SAMPLE_DURATION_S < inf):
         raise ValueError("静置时间须为非负有限秒数，采样时长须为正的有限秒数")
-    if not (0 < DEADBAND_PERCENTILE <= 100 and 0 <= MAX_STILL_POSITION_SPAN_RAD < inf):
-        raise ValueError("死区百分位须在 (0, 100] 范围，静止位置阈值须为非负有限数")
+    if not (0 < DEADBAND_PERCENTILE <= 100 and 0 <= MAX_STILL_POSITION_SPAN_CODES <= 65535):
+        raise ValueError("死区百分位须在 (0, 100] 范围，静止位置阈值须在 0～65535 码范围")
     directory = OUTPUT_DIR / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     bus = create_can_bus(raw_velocity=True)
     sample_from = frames = None
@@ -175,7 +172,7 @@ def main():
             session.callback(bus.close)
             print(description)
             directory.mkdir(parents=True, exist_ok=False)
-            prepare_mit(bus)
+            limits = prepare_mit(bus)
             try:
                 sample_from = capture(bus)
                 bus.request("finish_capture")
@@ -190,7 +187,7 @@ def main():
     finally:
         # 先结束硬件会话。停发或关通道报错时也保存已完整取回的采样，并继续上报错误。
         if sample_from is not None and frames is not None:
-            save_results(directory, decode_capture(frames, bus.motors, sample_from))
+            save_results(directory, decode_capture(frames, bus.motors, sample_from), limits)
 
 
 if __name__ == "__main__":

@@ -20,7 +20,7 @@ LIMITS = {4340: (6.5, 5, 28), 4310: (6.5, 5, 10), 3507: (12.566, 50, 5)}
 MOTOR_MODELS = (4340, 4340, 4340, 4310, 4310, 4310, 3507)
 JOINT_VELOCITY_ZERO_CODE = 2047  # J1～J6 静止速度反馈的中心码，每码仍为 V_MAX / 2048 rad/s。
 VELOCITY_HALF_RANGE_CODES = 2048  # 12 位反馈速度的半量程码数。
-VELOCITY_CALIBRATION_FRAME = "DH关节侧"
+VELOCITY_CALIBRATION_FRAME = "电机反馈码"
 
 
 class Read(Enum):
@@ -53,18 +53,20 @@ class RegisterReply(NamedTuple):
 
 
 class MotorVelocityCorrection(NamedTuple):
-    """电机侧速度零偏与对称死区半宽，单位 rad/s。"""
+    """电机反馈码的有符号零偏、对称死区半宽，以及采样时的位置和速度量程。"""
 
-    bias: float
-    deadband: float
+    bias_codes: float
+    deadband_codes: float
+    pmax_rad: float
+    vmax_rad_s: float
 
-    def apply(self, raw_velocity):
-        residual = raw_velocity - self.bias
-        return 0.0 if abs(residual) <= self.deadband else residual
+    def apply(self, centered_code):
+        residual = centered_code - self.bias_codes
+        return 0.0 if abs(residual) <= self.deadband_codes else residual
 
     @classmethod
-    def load_axes(cls, path, ratios):
-        """将标定文件中的 DH 关节侧参数一次换算到各电机的反馈坐标系。"""
+    def load_axes(cls, path, nodes):
+        """按节点读取码值参数及校准量程。"""
         try:
             with path.open(encoding="utf-8") as source:
                 result = json.load(source)
@@ -72,13 +74,16 @@ class MotorVelocityCorrection(NamedTuple):
                     or result["feedback_zero_code"] != JOINT_VELOCITY_ZERO_CODE):
                 raise ValueError(f"需要 {VELOCITY_CALIBRATION_FRAME} 参数和反馈中心码 {JOINT_VELOCITY_ZERO_CODE}")
             corrections = []
-            for node, ratio in enumerate(ratios, 1):
+            for node in nodes:
                 axis = result["axes"][f"J{node}"]
-                bias = axis["velocity_bias_rad_s"]
-                deadband = axis["velocity_deadband_rad_s"]
+                bias = axis["velocity_bias_codes"]
+                deadband = axis["velocity_deadband_codes"]
                 if not (isfinite(bias) and isfinite(deadband) and deadband >= 0):
                     raise ValueError(f"J{node} 的零偏须为有限值，死区半宽须为非负有限值")
-                corrections.append(cls(bias * float(ratio), deadband * abs(float(ratio))))
+                pmax, vmax = axis["pmax_rad"], axis["vmax_rad_s"]
+                if not all(isfinite(limit) and limit > 0 for limit in (pmax, vmax)):
+                    raise ValueError(f"J{node} 的校准 Pmax 和 Vmax 须为正的有限值")
+                corrections.append(cls(bias, deadband, pmax, vmax))
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"速度校准文件 {path.name} 无效：{error}") from error
         return tuple(corrections)
@@ -121,13 +126,15 @@ class DMMotor:
         self.node = node
         self.velocity_zero_code = 2048 if node == 7 else JOINT_VELOCITY_ZERO_CODE
         self.velocity_correction = None
+        self.apply_velocity_correction = False
         self.velocity_filter = None
         if node == 7 and output_limit is None:
             output_limit = LIMITS[model][2]
         if output_limit is None or not isfinite(output_limit) or output_limit <= 0:
             raise ValueError(f"ID {node} 软件输出力矩上限须为正的有限值（N·m）")
         self.configured_output_limit = output_limit
-        self.set_limits(*LIMITS[model])
+        self.preset_limits = LIMITS[model]
+        self.set_limits(*self.preset_limits)
         self.mode = None
         self.feedback = None
         self.feedback_at = 0.0
@@ -150,6 +157,23 @@ class DMMotor:
         if self.velocity_filter is not None:
             self.velocity_filter.reset()
 
+    def limit_mismatches(self):
+        """按寄存器的单精度分辨率比较实际量程、型号预设和逐轴校准记录。"""
+        limits = (self.max_position, self.max_velocity, self.max_torque)
+        cal = self.velocity_correction
+        recorded = (cal.pmax_rad, cal.vmax_rad_s, None) if cal else (None, None, None)
+        label = "夹钳" if self.node == 7 else f"J{self.node}"
+        differences = []
+        for name, unit, actual, preset, saved in zip(
+                ("Pmax", "Vmax", "Tmax"), ("rad", "rad/s", "N·m"), limits, self.preset_limits, recorded):
+            # 预设可能是十进制小数，回读值已按设备的 float32 舍入。
+            same_preset = struct.pack("<f", actual) == struct.pack("<f", preset)
+            if same_preset and (saved is None or struct.pack("<f", saved) == struct.pack("<f", actual)):
+                continue
+            line = f"{label} {name}（{unit}）：设备 {actual:.9g}，预设 {preset:.9g}"
+            differences.append(line if saved is None else f"{line}，校准 {saved:.9g}")
+        return differences
+
     @property
     def mode_text(self):
         if self.mode is None:
@@ -166,9 +190,10 @@ class DMMotor:
         position_code = (data[1] << 8) | data[2]
         velocity_code = self.feedback_velocity_code(data)
         torque_code = ((data[4] & 15) << 8) | data[5]
-        velocity = (velocity_code - self.velocity_zero_code) * self.max_velocity / VELOCITY_HALF_RANGE_CODES
-        if self.velocity_correction is not None:
-            velocity = self.velocity_correction.apply(velocity)
+        centered_code = velocity_code - self.velocity_zero_code
+        if self.apply_velocity_correction:
+            centered_code = self.velocity_correction.apply(centered_code)
+        velocity = centered_code * self.max_velocity / VELOCITY_HALF_RANGE_CODES
         dq, weight = nan, 0.0
         if self.velocity_filter is not None and timestamp_us is not None:
             dq, weight = self.velocity_filter.update(position_code, timestamp_us,

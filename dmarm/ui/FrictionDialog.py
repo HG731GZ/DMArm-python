@@ -1,6 +1,7 @@
 """单轴摩擦调参窗口，模式交接以 CAN 工作线程的回读为准。"""
 
 from dataclasses import replace
+from math import degrees
 
 from PyQt5 import QtCore, QtWidgets
 
@@ -25,6 +26,8 @@ class FrictionDialog(QtWidgets.QDialog):
         self.finishing = False
         self.fields = {
             "stiction_nm": ui.assistBox,
+            "reversal_gain": ui.reversalGainBox,
+            "start_travel_rad": ui.startTravelBox,
             "min_speed_rad_s": ui.minSpeedBox,
             "max_speed_rad_s": ui.maxSpeedBox,
             "velocity_gain_nm_s_per_rad": ui.gainBox,
@@ -41,7 +44,6 @@ class FrictionDialog(QtWidgets.QDialog):
                 box.lineEdit().textEdited.connect(lambda _, field=name: self.typed_speed_limits.add(field))
                 box.editingFinished.connect(lambda field=name: self.finish_speed_edit(field))
         ui.axisBox.currentIndexChanged.connect(self.load_axis)
-        self.update_friction_switch()
         ui.frictionEnabledBox.clicked.connect(self.set_tuning_friction)
         ui.startButton.clicked.connect(self.start_axis)
         ui.finishButton.clicked.connect(self.reject)
@@ -50,11 +52,6 @@ class FrictionDialog(QtWidgets.QDialog):
     @property
     def node(self):
         return self.ui.axisBox.currentIndex() + 1
-
-    def update_friction_switch(self):
-        box = self.ui.frictionEnabledBox
-        box.setEnabled(self.settings.enabled)
-        box.setChecked(self.settings.enabled and self.settings.tuning_enabled)
 
     def set_tuning_friction(self, enabled):
         self.settings.tuning_enabled = enabled
@@ -72,8 +69,12 @@ class FrictionDialog(QtWidgets.QDialog):
                     box.setMaximum(torque_limit)
                     box.setSingleStep(self.torque_steps[index])
                 box.setValue(getattr(params, name))
+        self.show_start_travel_degrees(params.start_travel_rad)
         self.set_speed_range(speed_limit)
         self.update_state(self.state)
+
+    def show_start_travel_degrees(self, travel_rad):
+        self.ui.startTravelDegrees.setText(f"≈ {degrees(travel_rad):.3f}°")
 
     def set_speed_range(self, vmax):
         index = self.node - 1
@@ -116,6 +117,8 @@ class FrictionDialog(QtWidgets.QDialog):
             return
         if field in self.speed_labels:
             self.show_speed_limit(field, value, setting)
+        elif field == "start_travel_rad":
+            self.show_start_travel_degrees(setting)
         self.ui.saveLabel.setText(f"J{node} 参数已保存到 {self.settings.path.name}，控制周期使用新值。")
 
     def start_axis(self):
@@ -157,6 +160,7 @@ class FrictionDialog(QtWidgets.QDialog):
         ui.finishButton.setEnabled(True)
         ui.axisBox.setEnabled(not busy)
         ui.parametersGroup.setEnabled(editing)
+        ui.frictionEnabledBox.setChecked(active == self.node and self.settings.tuning_enabled)
         ui.startButton.setEnabled(ready and not editing)
         ui.startButton.setText(f"切换至 J{self.node}" if active and active != self.node else self.start_text)
         if busy:
@@ -177,4 +181,5 @@ class FrictionDialog(QtWidgets.QDialog):
             ui.speedValue.setText(f"{fb.velocity_code} 码　{velocity:.5f} rad/s　幅值 {magnitude:g} 码")
         else:
             ui.speedValue.setText("—")
-        ui.torqueValue.setText(f"{state.tuning_friction_nm:.4f} N·m" if editing else "—")
+        ui.torqueValue.setText(f"{state.tuning_friction_nm:.4f} N·m　×{state.tuning_stiction_gain:.2f}"
+                               if editing else "—")

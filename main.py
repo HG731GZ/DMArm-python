@@ -46,9 +46,9 @@ GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 电机侧重力矩倍率
 VELOCITY_CALIBRATION_ENABLED = True  # 六轴反馈速度 v 的零偏和死区开关，位置差分估速独立运行
 VELOCITY_CALIBRATION_PATH = PROJECT_DIR / "config" / "velocity_calibration.json"  # 静止标定脚本写入，主端打开 CAN 时读取
 
-FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 调参窗口实时保存六轴参数，速度用 rad/s
-FRICTION_DIRECTION_WINDOW_S = 0.08  # 低速助力判向使用的实测位置时间窗，单位 s
-FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 确认运动方向的最小净位移，约两个位置码，单位 rad
+FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 逐轴保存摩擦参数，退出角位移用 rad，速度窗口用 rad/s
+FRICTION_DIRECTION_WINDOW_S = 0.08  # 起动判向的位置时间窗，也是同向再起前确认停稳的时长，单位 s
+FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 确认运动方向的最小关节净位移，单位 rad（约 0.046°）
 FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m
 
 FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0 会关闭力反馈并禁用按钮
@@ -78,14 +78,16 @@ PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
 def create_can_bus(*, raw_velocity=False):
     """主窗口和静止标定使用相同的设备配置和周期收发进程。"""
     bus = create_raw_can_bus(velocity_profiles=None if raw_velocity else POSITION_VELOCITY_PROFILES)
-    if VELOCITY_CALIBRATION_ENABLED and not raw_velocity:
-        corrections = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, Robot_UR.ratio)
+    if not raw_velocity and (VELOCITY_CALIBRATION_ENABLED or VELOCITY_CALIBRATION_PATH.exists()):
+        corrections = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, JOINTS)
         for node, correction in zip(JOINTS, corrections):
             bus.motors[node].velocity_correction = correction
+            bus.motors[node].apply_velocity_correction = VELOCITY_CALIBRATION_ENABLED
     return bus
 
 
 class MainWindow(QtWidgets.QMainWindow):
+    limits_warning = QtCore.pyqtSignal(str)
     teleop_log_message = QtCore.pyqtSignal(str)
     teleop_log_error = QtCore.pyqtSignal(object, str)
     # 两个 ID 使用 Python 整数传递，保留完整的 64 位。
@@ -95,6 +97,7 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.ui = ui = Ui_Form1()
         ui.setupUi(self)
+        self.limits_warning.connect(self.show_limits_warning, QtCore.Qt.QueuedConnection)
         self.friction_settings = FrictionSettings(FRICTION_CONFIG_PATH)
         self.friction_dialog = FrictionDialog(self, self.friction_settings, FRICTION_TUNING_STEP_NM,
                                               self.request_tuning_axis)
@@ -293,10 +296,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.command("gravity_off" if self.worker.state.gravity else "gravity_on")
 
     def toggle_friction(self):
-        enabled = not self.friction_settings.enabled
+        self.set_global_friction(not self.friction_settings.enabled)
+
+    def set_global_friction(self, enabled):
         self.friction_settings.enabled = enabled
         self.ui.frictionToggleButton.setText("关闭摩擦补偿" if enabled else "开启摩擦补偿")
-        self.friction_dialog.update_friction_switch()
 
     def toggle_force_feedback(self):
         if self.worker.state.force_feedback:
@@ -309,6 +313,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.command("unlock" if mode == "PV" else "lock", (node,))
 
     def open_friction_dialog(self):
+        self.set_global_friction(False)
         self.friction_dialog.show()
         self.friction_dialog.raise_()
         self.friction_dialog.activateWindow()
@@ -363,7 +368,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                               FRICTION_DIRECTION_TRAVEL_RAD),
                 force_feedback_max_age=FORCE_FEEDBACK_MAX_AGE_S,
                 force_requires_slave_follow=FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW,
-                controller=controller, slave_link=self.udp,
+                controller=controller, slave_link=self.udp, limits_warning=self.limits_warning.emit,
             )
         except (OSError, ValueError) as error:
             self.ui.controlStatus.setText(f"参数错误：{error}")
@@ -371,6 +376,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.worker.start()
         self.timer.start()
         self.refresh()
+
+    def show_limits_warning(self, message):
+        QtWidgets.QMessageBox.warning(self, "电机量程不匹配", message)
 
     def refresh(self):
         worker = self.worker

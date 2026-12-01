@@ -1,59 +1,42 @@
 {
-  "velocity_frame": "DH关节侧",
+  "velocity_frame": "电机反馈码",
   "feedback_zero_code": 2047,
-  "sample_run": "20261130_161959_150868",
-  "settle_time_s": 5.0,
-  "sample_duration_s": 20.0,
-  "can_cycle_delay_s": 0,
-  "can_tx_queue": true,
-  "first_can_cycle": 4863,
-  "last_can_cycle": 24287,
-  "sample_count_per_joint": 19425,
-  "mean_cycle_hz": 971.25,
-  "deadband_percentile": 99.0,
-  "max_still_position_span_rad": 0.002,
   "axes": {
     "J1": {
-      "median_velocity_code": 2047.0,
-      "velocity_bias_rad_s": 0.0,
-      "velocity_deadband_rad_s": 0.0048828125,
-      "position_span_rad": 0.0,
-      "position_within_limit": true
+      "pmax_rad": 6.5,
+      "vmax_rad_s": 5.0,
+      "velocity_bias_codes": 0.0,
+      "velocity_deadband_codes": 2.0
     },
     "J2": {
-      "median_velocity_code": 2047.0,
-      "velocity_bias_rad_s": 0.0,
-      "velocity_deadband_rad_s": 0.0048828125,
-      "position_span_rad": 0.0,
-      "position_within_limit": true
+      "pmax_rad": 6.5,
+      "vmax_rad_s": 5.0,
+      "velocity_bias_codes": 0.0,
+      "velocity_deadband_codes": 2.0
     },
     "J3": {
-      "median_velocity_code": 2047.0,
-      "velocity_bias_rad_s": 0.0,
-      "velocity_deadband_rad_s": 0.0048828125,
-      "position_span_rad": 0.0,
-      "position_within_limit": true
+      "pmax_rad": 6.5,
+      "vmax_rad_s": 5.0,
+      "velocity_bias_codes": 0.0,
+      "velocity_deadband_codes": 2.0
     },
     "J4": {
-      "median_velocity_code": 2047.0,
-      "velocity_bias_rad_s": 0.0,
-      "velocity_deadband_rad_s": 0.0146484375,
-      "position_span_rad": 0.0003814697265625,
-      "position_within_limit": true
+      "pmax_rad": 6.5,
+      "vmax_rad_s": 5.0,
+      "velocity_bias_codes": 0.0,
+      "velocity_deadband_codes": 10.0
     },
     "J5": {
-      "median_velocity_code": 2047.0,
-      "velocity_bias_rad_s": 0.0,
-      "velocity_deadband_rad_s": 0.0146484375,
-      "position_span_rad": 0.0003814697265625,
-      "position_within_limit": true
+      "pmax_rad": 6.5,
+      "vmax_rad_s": 5.0,
+      "velocity_bias_codes": 0.0,
+      "velocity_deadband_codes": 9.0
     },
     "J6": {
-      "median_velocity_code": 2047.0,
-      "velocity_bias_rad_s": 0.0,
-      "velocity_deadband_rad_s": 0.029296875,
-      "position_span_rad": 0.0003814697265625,
-      "position_within_limit": true
+      "pmax_rad": 6.5,
+      "vmax_rad_s": 5.0,
+      "velocity_bias_codes": 0.0,
+      "velocity_deadband_codes": 11.0
     }
   }
 }

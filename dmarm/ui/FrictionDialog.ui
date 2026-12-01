@@ -8,10 +8,12 @@
    <item><widget class="QTextBrowser" name="instructions">
     <property name="minimumSize"><size><width>0</width><height>210</height></size></property>
     <property name="accessibleName"><string>调参说明</string></property>
-    <property name="html"><string>&lt;p&gt;&lt;b&gt;调参说明&lt;/b&gt;　选轴后点击「开始调此轴」。当前轴使用 MIT 重力补偿，其余五轴 PV 持位。点击「完成并关闭」后，六轴全部持位。&lt;/p&gt;
-&lt;p&gt;&lt;b&gt;低速助力&lt;/b&gt;　原始速度码的中心为 2047。按反馈行的「幅值」设置低速窗口上下限，正反向共用，每格 1 码。旁边显示对应的关节速度。在窗口内持续同向慢转，逐格调整低速助力矩，比较拖动阻力。&lt;/p&gt;
+    <property name="html"><string>&lt;p&gt;&lt;b&gt;调参说明&lt;/b&gt;　打开本窗口时，全局摩擦补偿自动关闭。选轴后点击「开始调此轴」。当前轴使用 MIT 重力补偿，其余五轴 PV 持位。点击「完成并关闭」后，六轴全部持位。&lt;/p&gt;
+&lt;p&gt;&lt;b&gt;起动助力&lt;/b&gt;　每次停稳后同向起动，逐格调整 Tₛ，比较起步阻力。「起动退出角位移」从确认起动的位置沿本次运动方向计算，助力在这段转角内逐渐减到零。达到速度上限或明显减速可提前退出。同向减速回窗时，起动项为零。&lt;/p&gt;
+&lt;p&gt;&lt;b&gt;速度窗口&lt;/b&gt;　原始速度码中心为 2047。按反馈行的「幅值」设置上下限，正反向共用，每格 1 码。旁边显示对应的关节速度。&lt;/p&gt;
+&lt;p&gt;&lt;b&gt;换向倍率&lt;/b&gt;　先以 ×1.00 调好同向起步手感，再在相同姿态、相近速度下反向起步，逐格调整倍率。确认换向后，额外助力随起动行程淡出。&lt;/p&gt;
 &lt;p&gt;&lt;b&gt;随速补偿&lt;/b&gt;　以高于低速窗口上限的速度匀速转动，单独感受随速项。同一速度下，调大随速系数会增加助力，直至达到随速项力矩上限。&lt;/p&gt;
-&lt;p&gt;&lt;b&gt;手感对比&lt;/b&gt;　开始调此轴后，在主窗口点击「开启摩擦补偿」。保持相近的速度和相同方向，用下方的单轴开关对比手感。关闭时「关节摩擦补偿」显示为零，重力补偿继续工作。&lt;/p&gt;</string></property>
+&lt;p&gt;&lt;b&gt;手感对比&lt;/b&gt;　每次开始或切换调试轴，该轴的摩擦补偿默认开启。可勾选或取消「启用当前调试轴的摩擦补偿」，每次从停稳开始比较。取消勾选时，摩擦分量归零，重力补偿继续工作。&lt;/p&gt;</string></property>
    </widget></item>
    <item><layout class="QHBoxLayout" name="axisLayout">
     <item><widget class="QLabel" name="axisLabel"><property name="text"><string>调试关节</string></property><property name="buddy"><cstring>axisBox</cstring></property></widget></item>
@@ -31,31 +33,44 @@
    <item><widget class="QGroupBox" name="parametersGroup">
     <property name="title"><string>单轴参数</string></property><property name="enabled"><bool>false</bool></property>
     <layout class="QFormLayout" name="parametersLayout">
-     <item row="0" column="0"><widget class="QLabel" name="assistLabel"><property name="text"><string>低速助力矩 Tₛ</string></property><property name="buddy"><cstring>assistBox</cstring></property></widget></item>
+     <item row="0" column="0"><widget class="QLabel" name="assistLabel"><property name="text"><string>低速起动力矩 Tₛ</string></property><property name="buddy"><cstring>assistBox</cstring></property></widget></item>
      <item row="0" column="1"><widget class="QDoubleSpinBox" name="assistBox">
       <property name="suffix"><string> N·m</string></property><property name="decimals"><number>3</number></property><property name="keyboardTracking"><bool>false</bool></property>
      </widget></item>
-     <item row="1" column="0"><widget class="QLabel" name="minSpeedLabel"><property name="text"><string>低速窗口下限</string></property><property name="buddy"><cstring>minSpeedBox</cstring></property></widget></item>
-     <item row="1" column="1"><layout class="QHBoxLayout" name="minSpeedLayout">
+     <item row="1" column="0"><widget class="QLabel" name="reversalGainLabel"><property name="text"><string>换向低速倍率</string></property><property name="buddy"><cstring>reversalGainBox</cstring></property></widget></item>
+     <item row="1" column="1"><widget class="QDoubleSpinBox" name="reversalGainBox">
+      <property name="toolTip"><string>逐轴保存。×1.00 使用基础低速助力，大于 1 可增加反向起步助力。</string></property>
+      <property name="prefix"><string>×</string></property><property name="decimals"><number>2</number></property><property name="singleStep"><double>0.05</double></property><property name="maximum"><double>1000000</double></property><property name="value"><double>1.00</double></property><property name="keyboardTracking"><bool>false</bool></property>
+     </widget></item>
+     <item row="2" column="0"><widget class="QLabel" name="startTravelLabel"><property name="text"><string>起动退出角位移</string></property><property name="buddy"><cstring>startTravelBox</cstring></property></widget></item>
+     <item row="2" column="1"><layout class="QHBoxLayout" name="startTravelLayout">
+      <item><widget class="QDoubleSpinBox" name="startTravelBox">
+       <property name="toolTip"><string>从本轴确认起动的位置，沿起动方向转过的关节角。调大可让助力覆盖更长的转角，同向和反向起步共用此值。</string></property>
+       <property name="suffix"><string> rad</string></property><property name="decimals"><number>4</number></property><property name="minimum"><double>0.0001</double></property><property name="singleStep"><double>0.001</double></property><property name="keyboardTracking"><bool>false</bool></property>
+      </widget></item>
+      <item><widget class="QLabel" name="startTravelDegrees"><property name="text"><string>—</string></property></widget></item>
+     </layout></item>
+     <item row="3" column="0"><widget class="QLabel" name="minSpeedLabel"><property name="text"><string>低速窗口下限</string></property><property name="buddy"><cstring>minSpeedBox</cstring></property></widget></item>
+     <item row="3" column="1"><layout class="QHBoxLayout" name="minSpeedLayout">
       <item><widget class="QSpinBox" name="minSpeedBox"><property name="suffix"><string> 码</string></property><property name="keyboardTracking"><bool>false</bool></property></widget></item>
       <item><widget class="QLabel" name="minSpeedValue"><property name="text"><string>—</string></property></widget></item>
      </layout></item>
-     <item row="2" column="0"><widget class="QLabel" name="maxSpeedLabel"><property name="text"><string>低速窗口上限</string></property><property name="buddy"><cstring>maxSpeedBox</cstring></property></widget></item>
-     <item row="2" column="1"><layout class="QHBoxLayout" name="maxSpeedLayout">
+     <item row="4" column="0"><widget class="QLabel" name="maxSpeedLabel"><property name="text"><string>低速窗口上限</string></property><property name="buddy"><cstring>maxSpeedBox</cstring></property></widget></item>
+     <item row="4" column="1"><layout class="QHBoxLayout" name="maxSpeedLayout">
       <item><widget class="QSpinBox" name="maxSpeedBox"><property name="suffix"><string> 码</string></property><property name="keyboardTracking"><bool>false</bool></property></widget></item>
       <item><widget class="QLabel" name="maxSpeedValue"><property name="text"><string>—</string></property></widget></item>
      </layout></item>
-     <item row="3" column="0"><widget class="QLabel" name="gainLabel"><property name="text"><string>随速系数 Kᵥ</string></property><property name="buddy"><cstring>gainBox</cstring></property></widget></item>
-     <item row="3" column="1"><widget class="QDoubleSpinBox" name="gainBox">
+     <item row="5" column="0"><widget class="QLabel" name="gainLabel"><property name="text"><string>随速系数 Kᵥ</string></property><property name="buddy"><cstring>gainBox</cstring></property></widget></item>
+     <item row="5" column="1"><widget class="QDoubleSpinBox" name="gainBox">
       <property name="suffix"><string> N·m·s/rad</string></property><property name="decimals"><number>3</number></property><property name="singleStep"><double>0.010</double></property><property name="maximum"><double>1000000</double></property><property name="keyboardTracking"><bool>false</bool></property>
      </widget></item>
-     <item row="4" column="0"><widget class="QLabel" name="limitLabel"><property name="text"><string>随速项力矩上限</string></property><property name="buddy"><cstring>limitBox</cstring></property></widget></item>
-     <item row="4" column="1"><widget class="QDoubleSpinBox" name="limitBox">
+     <item row="6" column="0"><widget class="QLabel" name="limitLabel"><property name="text"><string>随速项力矩上限</string></property><property name="buddy"><cstring>limitBox</cstring></property></widget></item>
+     <item row="6" column="1"><widget class="QDoubleSpinBox" name="limitBox">
       <property name="suffix"><string> N·m</string></property><property name="decimals"><number>3</number></property><property name="keyboardTracking"><bool>false</bool></property>
      </widget></item>
-     <item row="5" column="0" colspan="2"><widget class="QCheckBox" name="frictionEnabledBox">
+     <item row="7" column="0" colspan="2"><widget class="QCheckBox" name="frictionEnabledBox">
       <property name="text"><string>启用当前调试轴的摩擦补偿</string></property>
-      <property name="toolTip"><string>主窗口启用摩擦补偿后，可单独切换当前调试轴的低速助力和随速补偿。</string></property>
+      <property name="toolTip"><string>单独切换当前调试轴的低速助力和随速补偿。每次开始调轴时自动勾选。</string></property>
       <property name="checked"><bool>false</bool></property>
      </widget></item>
     </layout>
@@ -63,7 +78,7 @@
    <item><layout class="QFormLayout" name="feedbackLayout">
     <item row="0" column="0"><widget class="QLabel" name="speedLabel"><property name="text"><string>反馈码 / 采信速度</string></property><property name="toolTip"><string>依次显示原始速度码、控制器采用的关节速度和按本帧 Vmax 折算的幅值码。低速使用反馈速度，高速使用位置差分估速。</string></property></widget></item>
     <item row="0" column="1"><widget class="QLabel" name="speedValue"><property name="text"><string>—</string></property></widget></item>
-    <item row="1" column="0"><widget class="QLabel" name="torqueLabel"><property name="text"><string>关节摩擦补偿</string></property><property name="toolTip"><string>本拍计算的摩擦分量，单位 N·m，取总力矩限幅前的值。</string></property></widget></item>
+    <item row="1" column="0"><widget class="QLabel" name="torqueLabel"><property name="text"><string>关节摩擦补偿 / 起动项倍率</string></property><property name="toolTip"><string>左侧为总力矩限幅前的摩擦分量（N·m）。右侧倍率乘以 Tₛ 得到本拍起动项的幅值。起动项退出后，左侧只显示随速项。</string></property></widget></item>
     <item row="1" column="1"><widget class="QLabel" name="torqueValue"><property name="text"><string>—</string></property></widget></item>
    </layout></item>
    <item><widget class="QLabel" name="saveLabel"><property name="text"><string>箭头调整后立即保存。键入数值后按 Enter 或离开输入框提交。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
