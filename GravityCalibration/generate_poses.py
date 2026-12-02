@@ -85,7 +85,7 @@ class PoseGeometry:
 
 
 def static_poses(center):
-    """逐个给出中心及五个被测轴的正负端点，均为独立的静态配置。"""
+    """逐个给出中心及被测轴的正负端点，均为独立的静态配置。"""
     yield center
     for axis in MEASURE_AXES:
         for offset in (-HALF_SPAN_DEG, HALF_SPAN_DEG):
@@ -108,8 +108,8 @@ def select_centers(arm, geometry):
     for center in centers:
         q = arm.configuration(np.deg2rad(center))
         regressor = pin.computeJointTorqueRegressor(arm.model, data, q, zero, zero)
-        blocks.append(regressor[1:, columns] * masses)
-    # 每个中心包含 J2～J6 五条重力方程，选取十个质心分量条件数最小的一组。
+        blocks.append(regressor[np.ix_(np.array(MEASURE_AXES) - 1, columns)] * masses)
+    # 用被测轴的重力方程选取质心分量条件数最小的一组。
     draws = np.array([rng.choice(len(centers), FIT_COUNT, replace=False) for _ in range(512)])
     designs = np.array(blocks)[draws].reshape(len(draws), FIT_COUNT * len(MEASURE_AXES), len(columns))
     singular = np.linalg.svd(designs, compute_uv=False)
@@ -117,7 +117,7 @@ def select_centers(arm, geometry):
     if singular[best, -1] <= singular[best, 0] / DEFAULT_MAX_CONDITION:
         raise ValueError("拟合中心不足以按当前拟合阈值区分全部质心分量")
     chosen = draws[best].tolist()
-    # 在五个活动测量轴的归一化角域中，依次留出距已选中心最远的姿态。
+    # 在 J2～J6 的归一化姿态角域中，依次留出距已选中心最远的姿态。
     scaled = centers[:, 1:] / (HIGH_DEG - LOW_DEG)
     for _ in range(VALIDATION_COUNT):
         distances = np.linalg.norm(scaled[:, None, :] - scaled[chosen], axis=2)

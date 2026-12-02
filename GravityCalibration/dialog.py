@@ -10,10 +10,10 @@ import numpy as np
 from PyQt5 import QtCore, QtWidgets
 
 from dmarm import PROJECT_DIR
-from dmarm.control.Robot_UR import ArmModel, Robot_UR
+from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN, Robot_UR
 from .history import find_session, new_session, pose_history, timestamp
 from .poses import CalibrationPose, DEFAULT_POSE_FILE, MEASURE_AXES, ROLE_NAMES, read_poses
-from .sweep import SweepPlan, save_scan
+from .sweep import PARAMETER_UNITS, ScanStopped, SweepPlan, SweepSettings, save_scan
 from .ui_GravityDialog import Ui_GravityDialog
 
 
@@ -35,7 +35,7 @@ class GravityDialog(QtWidgets.QDialog):
         self.state = self.cancelled = None
         self.file_directory = self.manual_directory = None
         self.completed = set()
-        self.root = PROJECT_DIR / "logs" / "gravity_calibration"
+        self.root = PROJECT_DIR / "logs" / "gravity_calibration" / "breakaway"
         self.process = QtCore.QProcess(self)
         env = QtCore.QProcessEnvironment.systemEnvironment()
         env.insert("PYTHONIOENCODING", "utf-8")
@@ -44,9 +44,9 @@ class GravityDialog(QtWidgets.QDialog):
         self.process.stateChanged.connect(lambda _: self.update_state(self.state))
         self.process.finished.connect(self.fit_finished)
         self.process.errorOccurred.connect(self.fit_error)
-        self.axis_completed.connect(self.save_axis, QtCore.Qt.QueuedConnection)
+        self.axis_completed.connect(self.axis_saved, QtCore.Qt.QueuedConnection)
         ui.canButton.clicked.connect(self.toggle_can)
-        ui.enableButton.clicked.connect(lambda: self.worker.submit("enable"))
+        ui.enableButton.clicked.connect(lambda: self.worker.submit("enable", (radians(ui.pv_speedBox.value()),)))
         ui.disableButton.clicked.connect(lambda: self.worker.submit("disable_all"))
         ui.readPoseButton.clicked.connect(self.read_pose)
         ui.loadPosesButton.clicked.connect(self.choose_pose_file)
@@ -87,7 +87,8 @@ class GravityDialog(QtWidgets.QDialog):
             self.worker.submit("close")
             return
         try:
-            self.worker = self.create_worker()
+            self.worker = self.create_worker(velocity_correction=self.ui.velocityCorrection.isChecked(),
+                                             queued_cycles=self.ui.txQueue.isChecked())
         except (ValueError, OSError, RuntimeError) as error:
             self.append_status(f"无法初始化标定设备或模型：{error}")
             return
@@ -170,10 +171,10 @@ class GravityDialog(QtWidgets.QDialog):
             self.completed.add(number)
             text = "已采集"
             if count < len(MEASURE_AXES):
-                text += f"（重采 {count}/5）"
+                text += f"（重采 {count}/{len(MEASURE_AXES)}）"
         else:
             self.completed.discard(number)
-            text = f"已采 {count}/5" if count else "未采集"
+            text = f"已采 {count}/{len(MEASURE_AXES)}" if count else "未采集"
         item = QtWidgets.QTableWidgetItem(text)
         item.setToolTip(text)
         self.ui.poseTable.setItem(number - 1, 7, item)
@@ -192,14 +193,25 @@ class GravityDialog(QtWidgets.QDialog):
         ui = self.ui
         if ui.poseTabs.currentWidget() is ui.fileTab:
             poses = [(n, self.file_poses[n - 1]) for n in self.file_numbers()]
-            axes = MEASURE_AXES
+            axes = tuple(n for n in MEASURE_AXES if getattr(ui, f"fileAxis{n}").isChecked())
         else:
             angles = tuple(float(v) for v in ui.poseEdit.text().replace(",", " ").split())
             poses = [(1, CalibrationPose(("fit", "validation")[ui.roleBox.currentIndex()], angles))]
             axes = tuple(n for n in MEASURE_AXES if getattr(ui, f"axis{n}").isChecked())
-        return tuple((number, SweepPlan(tuple(map(radians, pose.dh_deg)), axes, radians(ui.spanBox.value()),
-                                        radians(ui.speedBox.value()), radians(ui.deviationBox.value()), pose.role))
+        return tuple((number, SweepPlan(tuple(map(radians, pose.dh_deg)), axes, ui.rateBox.value(),
+                                        radians(ui.onsetSpeedBox.value()), radians(ui.deviationBox.value()), pose.role))
                      for number, pose in poses)
+
+    def capture_parameters(self):
+        ui = self.ui
+        values = {}
+        for name, unit in PARAMETER_UNITS.items():
+            value = getattr(ui, name + "Box").value()
+            values[name] = radians(value) if unit.startswith("°") else value
+        bounds = tuple((getattr(ui, f"lower{n}Box").value(), getattr(ui, f"upper{n}Box").value())
+                       for n in MEASURE_AXES)
+        gains = (CAD_GRAVITY_GAIN[0], *(getattr(ui, f"gain{n}Box").value() for n in MEASURE_AXES), 1.)
+        return SweepSettings(**values, correction_bounds=((0., 0.), *bounds, (0., 0.))), gains
 
     def start(self):
         ui = self.ui
@@ -207,6 +219,10 @@ class GravityDialog(QtWidgets.QDialog):
             plans = self.sweep_plans()
             if not plans:
                 return
+            settings, gains = self.capture_parameters()
+            settings.validate()
+            for _, plan in plans:
+                plan.validate(self.worker.bus.motors, settings)
             file_mode = ui.poseTabs.currentWidget() is ui.fileTab
             stamp = timestamp()
             if file_mode:
@@ -219,15 +235,25 @@ class GravityDialog(QtWidgets.QDialog):
                 targets = {1: self.manual_directory}
 
             def completed_axis(number, axis, role, rows):
-                self.axis_completed.emit(targets[number], number, axis, role, rows)
+                name = f"onset_J{axis}_{role}.csv" if file_mode else f"onset_{stamp}_P01_J{axis}_{role}.csv"
+                path = targets[number] / name
+                try:
+                    save_scan(path, rows)
+                except OSError as error:
+                    raise ScanStopped(f"姿态 {number} J{axis} 采集文件写入失败：{error}") from error
+                self.axis_completed.emit(path, number, axis, role, rows)
 
             cancelled = Event()
-            if self.worker.submit("gravity_scan", (plans, cancelled, completed_axis)):
+            name = "trace.csv" if file_mode else f"trace_{stamp}.csv"
+            traces = {number: target / name for number, target in targets.items()}
+            if self.worker.submit("gravity_scan", (plans, cancelled, completed_axis, settings, gains, traces)):
                 self.cancelled = cancelled
                 self.append_status(f"开始采集姿态 {', '.join(str(n) for n, _ in plans)}，"
-                                   f"半行程 {ui.spanBox.value():g}°，速度 {ui.speedBox.value():g}°/s，"
+                                   f"轴 {', '.join(f'J{n}' for n in plans[0][1].axes)}，"
+                                   f"扫力矩 {ui.rateBox.value():g} N·m/s，启动速度 {ui.onsetSpeedBox.value():g}°/s，"
                                    f"偏差保护 {ui.deviationBox.value():g}°。日志目录　{self.directory}")
                 ui.captureGroup.setEnabled(False)
+                ui.parametersGroup.setEnabled(False)
                 ui.startButton.setEnabled(False)
                 ui.fitButton.setEnabled(False)
                 ui.cancelButton.setEnabled(True)
@@ -256,20 +282,10 @@ class GravityDialog(QtWidgets.QDialog):
         else:
             self.append_status("请先支撑机械臂并执行六轴失能，待回读确认后再关闭。")
 
-    def save_axis(self, target, pose_number, axis, role, rows):
-        file_mode = target != self.manual_directory
-        name = f"scan_J{axis}_{role}.csv" if file_mode else f"scan_{timestamp()}_P01_J{axis}_{role}.csv"
-        path = target / name
-        try:
-            target.mkdir(parents=True, exist_ok=True)
-            save_scan(path, rows)
-        except OSError as error:
-            self.cancel()
-            self.append_status(f"姿态 {pose_number}　J{axis} 采集文件写入失败：{error}")
-            return
-        if file_mode and target.parent.parent == self.file_directory:
+    def axis_saved(self, path, pose_number, axis, role, rows):
+        if path.parent.parent.parent == self.file_directory:
             self.update_pose_status(pose_number)
-        self.append_status(f"姿态 {pose_number}　J{axis} 已保存 {len(rows)} 拍　{path}")
+        self.append_status(f"姿态 {pose_number}　J{axis} 正向 {rows[0][-2]:+.3f}、反向 {rows[1][-2]:+.3f}、中点 {rows[0][-1]:+.3f} N·m　{path}")
 
     def fit(self):
         start = self.directory or (self.root if self.root.exists() else PROJECT_DIR)
@@ -277,7 +293,9 @@ class GravityDialog(QtWidgets.QDialog):
         if directory:
             self.append_status(f"正在离线拟合　{directory}")
             self.ui.fitButton.setEnabled(False)
-            self.process.start(sys.executable, [str(Path(__file__).with_name("fit_gravity.py")), directory])
+            self.process.start(sys.executable, [str(Path(__file__).with_name("fit_gravity.py")), directory,
+                               "--max-shift-mm", str(self.ui.maxShiftBox.value()),
+                               "--max-condition", str(self.ui.maxConditionBox.value())])
 
     def fit_finished(self, code, status):
         output = bytes(self.process.readAllStandardOutput()).decode("utf-8").strip()
@@ -301,14 +319,17 @@ class GravityDialog(QtWidgets.QDialog):
         fitting = self.process.state() != QtCore.QProcess.NotRunning
         ui = self.ui
         connected = bool(state and state.opened)
+        ui.deviceParamTab.setEnabled(self.worker is None)
         ui.canButton.setText("关闭 CAN FD" if self.worker else "打开 CAN FD")
         ui.canButton.setEnabled(self.worker is None or (connected and not state.busy and self.worker.can_close()))
-        ui.enableButton.setEnabled(bool(connected and not state.busy and self.worker.can_start_pv(state)))
+        can_enable = bool(connected and not state.busy and self.worker.can_start_pv(state))
+        ui.enableButton.setEnabled(can_enable and self.cancelled is None)
         ui.disableButton.setEnabled(connected and not self.close_after_release)
         ui.captureGroup.setEnabled(self.cancelled is None and not fitting)
+        ui.parametersGroup.setEnabled(self.cancelled is None and not fitting)
         ui.readPoseButton.setEnabled(ready)
         has_poses = ui.poseTabs.currentWidget() is ui.manualTab or bool(self.file_numbers())
-        ui.startButton.setEnabled(ready and self.cancelled is None and not fitting and has_poses)
+        ui.startButton.setEnabled((ready or can_enable) and self.cancelled is None and not fitting and has_poses)
         ui.cancelButton.setEnabled(self.cancelled is not None and not self.cancelled.is_set())
         ui.fitButton.setEnabled(self.cancelled is None and not fitting)
         ui.statusLabel.setText(state.message if state else self.idle_text)

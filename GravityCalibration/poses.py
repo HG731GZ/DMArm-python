@@ -8,7 +8,7 @@ from dmarm import PROJECT_DIR
 
 
 DEFAULT_POSE_FILE = PROJECT_DIR / "config" / "gravity_poses.json"
-MEASURE_AXES = (2, 3, 4, 5, 6)
+MEASURE_AXES = (2, 3, 4, 5)  # J6 随中心姿态定位，重力模型沿用 CAD。
 ROLE_NAMES = {"fit": "拟合", "validation": "留出验证"}
 
 

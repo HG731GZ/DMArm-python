@@ -1,4 +1,4 @@
-"""从主端正反向匀速采样拟合等效质心，在新目录导出 URDF、MJCF 和误差对比。"""
+"""从主端正反向启动力矩中点或历史匀速数据拟合等效质心，在新目录导出 URDF、MJCF 和误差对比。"""
 
 import argparse
 import csv
@@ -21,12 +21,13 @@ if not __package__:
 
 from dmarm import PROJECT_DIR
 from GravityCalibration.history import fit_files
+from GravityCalibration.poses import MEASURE_AXES
 from GravityCalibration.sweep import Q_COLUMNS, SCAN_COLUMNS
 from dmarm.control.Robot_UR import ArmModel, Robot_UR
 
 
 MODEL_DIR = PROJECT_DIR / "ur_master_arm"
-LINKS = tuple(f"DH{n}" for n in range(2, 7))
+LINKS = tuple(f"DH{n}" for n in MEASURE_AXES)
 BIN_RAD = np.deg2rad(0.75)  # 按被测轴实测角分箱，单位 rad
 POSE_MATCH_RAD = np.deg2rad(0.4)  # 正反向六轴代表姿态允许的最大角差，单位 rad
 SPEED_FRACTION = 0.25  # 匀速段实测速度和配对速度相对于目标速率的允许偏差
@@ -35,6 +36,11 @@ VELOCITY_WINDOW_S = 0.08  # 从角度增量核对实际匀速运动，中心左�
 MIN_SAMPLES = 3  # 每一方向在同一角度箱至少需要的独立采样数
 DEFAULT_MAX_CONDITION = 100.  # 拟合和离线选姿态共用的最大条件数
 TRACKING_NM = (0., 0.35, 0.35, 0.12, 0.12, 0.12)  # 各轴指令与反馈中位偏差的绝对容许量，N·m
+
+
+LEGACY_COLUMNS = ("can_cycle", "command_sequence", "elapsed_s", "axis", "role", "direction", "cruise",
+                  "target_rad", "target_velocity_rad_s", "limited", *Q_COLUMNS,
+                  "joint_velocity_rad_s", "command_motor_nm", "feedback_motor_nm")
 
 
 @dataclass
@@ -51,12 +57,39 @@ class Pair:
         return (self.torques[0] + self.torques[1]) / 2
 
 
+def read_onset(path):
+    data = np.atleast_1d(np.genfromtxt(path, names=True, delimiter=",", encoding="utf-8-sig", dtype=None))
+    before_speed_flag = tuple(k for k in SCAN_COLUMNS if k not in ("overspeed_stop", "stop_velocity_rad_s"))
+    previous_columns = tuple(k for k in before_speed_flag if k != "match_tolerance_rad")
+    if data.dtype.names not in (previous_columns, before_speed_flag, SCAN_COLUMNS) or len(data) != 2 or tuple(data["direction"]) != (1, -1):
+        raise ValueError(f"{path.name} 缺少完整的正反向启动记录")
+    axis, role = int(data["axis"][0]), str(data["role"][0])
+    if (axis not in MEASURE_AXES or role not in ("fit", "validation")
+            or not np.all(data["axis"] == axis) or not np.all(data["role"] == role)):
+        raise ValueError(f"{path.name} 两侧轴号或用途不匹配")
+    numeric = np.column_stack([data[k] for k in data.dtype.names if k != "role"])
+    q = np.column_stack([data[k] for k in Q_COLUMNS])
+    torques = data["onset_joint_nm"]
+    pair = Pair(path, role, axis, tuple(q), tuple(data["joint_velocity_rad_s"]), tuple(torques))
+    tolerance = POSE_MATCH_RAD
+    if "match_tolerance_rad" in data.dtype.names:
+        tolerance = data["match_tolerance_rad"][0]
+        if tolerance <= 0 or not np.all(data["match_tolerance_rad"] == tolerance):
+            raise ValueError(f"{path.name} 两侧起点容差不一致或无效")
+    if (not np.isfinite(numeric).all() or np.max(abs(q[0] - q[1])) > tolerance
+            or not np.allclose(data["midpoint_joint_nm"], pair.gravity, rtol=0, atol=1e-9)
+            or not np.allclose(torques, data["command_motor_nm"] * Robot_UR.ratio[axis - 1], rtol=0, atol=1e-9)
+            or torques[0] < torques[1] or data["base_joint_nm"][0] != data["base_joint_nm"][1]):
+        raise ValueError(f"{path.name} 起点、力矩或中点不一致")
+    return pair
+
+
 def read_pairs(path):
     data = np.atleast_1d(np.genfromtxt(path, names=True, delimiter=",", encoding="utf-8-sig", dtype=None))
-    if not len(data) or data.dtype.names != SCAN_COLUMNS:
+    if not len(data) or data.dtype.names != LEGACY_COLUMNS:
         raise ValueError(f"{path.name} 不是完整的重力采集文件")
     axis, role = int(data["axis"][0]), str(data["role"][0])
-    if (axis not in range(2, 7) or role not in ("fit", "validation")
+    if (axis not in MEASURE_AXES or role not in ("fit", "validation")
             or not np.all(data["axis"] == axis) or not np.all(data["role"] == role)
             or np.any(np.diff(data["can_cycle"]) <= 0)):
         raise ValueError(f"{path.name} 的被测轴、数据用途或轮号不一致")
@@ -106,15 +139,15 @@ def read_pairs(path):
 
 
 def com_regressor_columns(model):
-    """取 DH2～DH6 局部 x、y 一阶矩对应的列及换算为质心位移所需的质量。"""
-    joint_ids = [model.getJointId(f"joint{n}") for n in range(2, 7)]
+    """取被测连杆局部 x、y 一阶矩的回归列和质量，DH6 固定使用 CAD 惯性参数。"""
+    joint_ids = [model.getJointId(f"joint{n}") for n in MEASURE_AXES]
     columns = [10 * (j - 1) + k for j in joint_ids for k in (1, 2)]
     masses = np.repeat([model.inertias[j].mass for j in joint_ids], 2)
     return columns, masses
 
 
 def equations(arm, pairs):
-    """返回关节侧 CAD 重力和相对于 DH2～DH6 局部质心 x、y（m）的线性系数。"""
+    """返回关节侧 CAD 重力和相对于被测连杆局部质心 x、y（m）的线性系数。"""
     model = arm.model
     data = model.createData()
     zero = np.zeros(model.nv)
@@ -150,21 +183,21 @@ def estimate(design, residual, pairs, max_shift, max_condition):
     z = np.linalg.lstsq(x, b, rcond=None)[0]
 
     def remaining(z):
-        return 1 - np.sum((basis @ z).reshape(5, 2) ** 2, axis=1)
+        return 1 - np.sum((basis @ z).reshape(-1, 2) ** 2, axis=1)
 
     if np.min(remaining(z)) < 0:
-        axes = basis.reshape(5, 2, -1)
+        axes = basis.reshape(len(LINKS), 2, -1)
         result = minimize(
             lambda v: 0.5 * np.sum((x @ v - b) ** 2), np.zeros(basis.shape[1]),
             jac=lambda v: x.T @ (x @ v - b), method="SLSQP",
             constraints=[{"type": "ineq", "fun": remaining,
-                          "jac": lambda v: -2 * np.einsum("ij,ijk->ik", (basis @ v).reshape(5, 2), axes)}],
+                          "jac": lambda v: -2 * np.einsum("ij,ijk->ik", (basis @ v).reshape(-1, 2), axes)}],
             options={"ftol": 1e-11, "maxiter": 300},
         )
         if not result.success:
             raise ValueError(f"带质心位移约束的拟合未收敛：{result.message}")
         z = result.x
-    return (basis @ z).reshape(5, 2) * max_shift, singular, basis.shape[1]
+    return (basis @ z).reshape(-1, 2) * max_shift, singular, basis.shape[1]
 
 
 def export_models(directory, shifts):
@@ -234,7 +267,17 @@ def fit(directories, output, max_shift_mm, max_condition):
     if output.exists():
         raise ValueError(f"输出目录已经存在，请指定新目录：{output}")
     pairs, coverage = [], []
+    methods = {p.name.split("_", 1)[0] for p in paths}
+    if len(methods) > 1:
+        raise ValueError("启动中点与历史匀速样本须分别拟合")
     for path in paths:
+        if path.name.startswith("onset_"):
+            pair = read_onset(path)
+            pairs.append(pair)
+            coverage.append({"文件": str(path), "用途": pair.role, "启动力矩_Nm": list(pair.torques),
+                             "启动中点_Nm": pair.gravity})
+            print(f"{path.name}　正向 {pair.torques[0]:+.3f}　反向 {pair.torques[1]:+.3f}　中点 {pair.gravity:+.3f} N·m")
+            continue
         samples, counts = read_pairs(path)
         pairs.extend(samples)
         coverage.append(counts)
@@ -253,8 +296,8 @@ def fit(directories, output, max_shift_mm, max_condition):
         stage.mkdir()
         changes = export_models(stage, shifts)
         differences = verify_export(stage, pairs, corrected)
-        print(f"可辨识方向 {rank}/10　各连杆最大允许位移 {max_shift_mm:g} mm")
-        if rank < 10:
+        print(f"可辨识方向 {rank}/{design.shape[1]}　各连杆最大允许位移 {max_shift_mm:g} mm")
+        if rank < design.shape[1]:
             print("本次仅修正已观测到的参数组合。可改变肘部伸展程度和腕部朝向后补采。")
         for name, shift in zip(LINKS, shifts * 1000):
             suffix = "（达到位移约束）" if np.linalg.norm(shift) >= 0.999 * max_shift_mm else ""
@@ -262,7 +305,8 @@ def fit(directories, output, max_shift_mm, max_condition):
         metrics = write_comparison(stage, pairs, cad, corrected, measured)
         if not metrics["留出验证"]:
             print("本批没有可用的留出验证姿态。")
-        report = {"可辨识方向数": rank, "候选方向数": 10, "最大条件数": max_condition,
+        report = {"可辨识方向数": rank, "候选方向数": design.shape[1], "最大条件数": max_condition,
+                  "采集轴": MEASURE_AXES, "固定使用CAD的末端连杆": "DH6",
                   "奇异值": singular.tolist(), "最大平面位移_mm": max_shift_mm,
                   "基准URDF": str(MODEL_DIR / "ur_master_arm.urdf"), "质心": changes,
                   "关节侧无倍率误差": metrics, "采样": coverage, "URDF和MJCF重载最大偏差_Nm": differences}
