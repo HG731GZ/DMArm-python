@@ -18,7 +18,9 @@ if not __package__:
 from dmarm import PROJECT_DIR
 from dmarm.canfd.CanProcess import CAPTURED_FEEDBACK
 from dmarm.canfd.CanWorker import JOINTS
-from dmarm.canfd.DMMotor import JOINT_VELOCITY_ZERO_CODE, MODE_NAMES, VELOCITY_CALIBRATION_FRAME, Read
+from dmarm.canfd.DMMotor import (
+    JOINT_VELOCITY_ZERO_CODE, MODE_NAMES, VELOCITY_CALIBRATION_FRAME, MotorVelocityCorrection, Read,
+)
 from dmarm.canfd.USBCANFD import uninterrupted
 from dmarm.canfd.zlgcan import ZlgError
 from dmarm.control.Robot_UR import Robot_UR
@@ -28,7 +30,7 @@ from main import CANFD_USE_TX_QUEUE, VELOCITY_CALIBRATION_PATH, create_can_bus
 # CAN FD 设备、发送队列、轮间隔及指令时限共用 main.py 的配置。
 SETTLE_TIME_S = 5.0  # 已持续发送空指令、预留给机械臂静置的时间，单位 s
 SAMPLE_DURATION_S = 20.0  # 静置后正式采样的时长，单位 s
-DEADBAND_PERCENTILE = 99.0  # 取速度码与中位码之差的绝对值百分位数作为对称死区半宽，单位 %
+REST_SPEED_PERCENTILE = 99.0  # 取原始速度码偏离中位码的绝对值百分位数作为停稳半宽，单位 %
 MAX_STILL_POSITION_SPAN_CODES = 10  # 逐轴静止核对阈值，单位为 16 位位置反馈码
 OUTPUT_DIR = PROJECT_DIR / "logs" / "velocity_calibration"  # 原始反馈按采集时间分目录保存
 
@@ -119,25 +121,32 @@ def decode_capture(frames, motors, sample_from):
 
 
 def save_results(directory, samples, limits):
-    """将逐帧反馈存入 CSV，将速度校正参数和对应量程存入 JSON。"""
+    """保存原始反馈，按采样更新零偏和停稳半宽，沿用各轴已配置的输出死区。"""
     samples_path = directory / "samples.csv"
     with samples_path.open("w", encoding="utf-8-sig", newline="") as output:
         writer = csv.writer(output)
         writer.writerow(Sample._fields)
         writer.writerows(samples)
+    previous = None
+    if VELOCITY_CALIBRATION_PATH.exists():
+        previous = MotorVelocityCorrection.load_axes(VELOCITY_CALIBRATION_PATH, JOINTS)
     axes = {}
     for node in JOINTS:
         rows = [sample for sample in samples if sample.joint_id == node]
         codes = np.array([sample.velocity_code for sample in rows])
         median_code = float(np.median(codes))
         bias = median_code - JOINT_VELOCITY_ZERO_CODE
-        deadband = float(np.percentile(np.abs(codes - median_code), DEADBAND_PERCENTILE, method="higher"))
+        rest_threshold = float(np.percentile(np.abs(codes - median_code), REST_SPEED_PERCENTILE, method="higher"))
+        # 首次采集用实测停稳半宽初始化输出死区，复采沿用文件中的输出死区。
+        deadband = rest_threshold if previous is None else previous[node - 1].deadband_codes
         span = int(np.ptp([sample.position_code for sample in rows]))
         still = span <= MAX_STILL_POSITION_SPAN_CODES
         pmax, vmax, _ = limits[node]
         axes[f"J{node}"] = dict(pmax_rad=pmax, vmax_rad_s=vmax,
-                                velocity_bias_codes=bias, velocity_deadband_codes=deadband)
-        print(f"J{node}  Vmax {vmax:g} rad/s  中位码 {median_code:g}  零偏 {bias:+g} 码  死区 ±{deadband:g} 码"
+                                velocity_bias_codes=bias, velocity_deadband_codes=deadband,
+                                velocity_rest_threshold_codes=rest_threshold)
+        print(f"J{node}  Vmax {vmax:g} rad/s  中位码 {median_code:g}  零偏 {bias:+g} 码"
+              f"  输出死区 ±{deadband:g} 码  停稳半宽（P{REST_SPEED_PERCENTILE:g}）±{rest_threshold:g} 码"
               f"  位置峰峰值 {span} 码" + ("" if still else "  超出静止阈值，建议复采"))
     count = len(samples) // len(JOINTS)
     mean_cycle_hz = count / SAMPLE_DURATION_S
@@ -161,8 +170,8 @@ def save_results(directory, samples, limits):
 def main():
     if not (0 <= SETTLE_TIME_S < inf and 0 < SAMPLE_DURATION_S < inf):
         raise ValueError("静置时间须为非负有限秒数，采样时长须为正的有限秒数")
-    if not (0 < DEADBAND_PERCENTILE <= 100 and 0 <= MAX_STILL_POSITION_SPAN_CODES <= 65535):
-        raise ValueError("死区百分位须在 (0, 100] 范围，静止位置阈值须在 0～65535 码范围")
+    if not (0 < REST_SPEED_PERCENTILE <= 100 and 0 <= MAX_STILL_POSITION_SPAN_CODES <= 65535):
+        raise ValueError("停稳速度百分位须在 (0, 100] 范围，静止位置阈值须在 0～65535 码范围")
     directory = OUTPUT_DIR / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     bus = create_can_bus(raw_velocity=True)
     sample_from = frames = None

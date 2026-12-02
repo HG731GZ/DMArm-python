@@ -30,8 +30,6 @@ class FrictionDialog(QtWidgets.QDialog):
             "start_travel_rad": ui.startTravelBox,
             "min_speed_rad_s": ui.minSpeedBox,
             "max_speed_rad_s": ui.maxSpeedBox,
-            "velocity_gain_nm_s_per_rad": ui.gainBox,
-            "velocity_limit_nm": ui.limitBox,
         }
         self.speed_labels = {
             "min_speed_rad_s": ui.minSpeedValue,
@@ -65,7 +63,7 @@ class FrictionDialog(QtWidgets.QDialog):
             if name in self.speed_labels:
                 continue
             with QtCore.QSignalBlocker(box):
-                if box in (self.ui.assistBox, self.ui.limitBox):
+                if name == "stiction_nm":
                     box.setMaximum(torque_limit)
                     box.setSingleStep(self.torque_steps[index])
                 box.setValue(getattr(params, name))

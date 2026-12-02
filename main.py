@@ -46,8 +46,8 @@ VELOCITY_CALIBRATION_ENABLED = True  # 六轴反馈速度 v 的零偏和死区�
 VELOCITY_CALIBRATION_PATH = VELOCITY_CALIBRATION_FILE  # 静止标定脚本写入，主端打开 CAN 时读取
 
 FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 逐轴保存摩擦参数，退出角位移用 rad，速度窗口用 rad/s
-FRICTION_DIRECTION_WINDOW_S = 0.08  # 起动判向的位置时间窗，也是同向再起前确认停稳的时长，单位 s
-FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 确认运动方向的最小关节净位移，单位 rad（约 0.046°）
+FRICTION_REST_TIME_S = 0.08  # 速度、位置连续满足停稳条件的时间，单位 s
+FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 从停稳位置起动或从同向极值折返的确认净位移，单位 rad（约 0.046°）
 FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m
 
 FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0 会关闭力反馈并禁用按钮
@@ -354,11 +354,14 @@ class MainWindow(QtWidgets.QMainWindow):
                                        force_prediction_enabled=FORCE_FEEDBACK_PREDICTION_ENABLED,
                                        force_prediction_weight=FORCE_FEEDBACK_PREDICTION_WEIGHT,
                                        free_space_parameters=prediction)
+            friction = FrictionCompensation(
+                self.friction_settings, rest_time_s=FRICTION_REST_TIME_S, min_travel_rad=FRICTION_DIRECTION_TRAVEL_RAD,
+                rest_code_ranges=tuple(bus.motors[node].rest_velocity_code_range for node in JOINTS),
+            )
             self.worker = CanWorker(
                 bus, self.ui.listenOnly.isChecked(), speed_limit=PV_SPEED_LIMIT_RAD_S,
                 pose_period=POSE_PERIOD_S, queued_cycles=CANFD_USE_TX_QUEUE,
-                friction=FrictionCompensation(self.friction_settings, FRICTION_DIRECTION_WINDOW_S,
-                                              FRICTION_DIRECTION_TRAVEL_RAD),
+                friction=friction,
                 force_feedback_max_age=FORCE_FEEDBACK_MAX_AGE_S,
                 force_requires_slave_follow=FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW,
                 controller=controller, slave_link=self.udp, limits_warning=self.limits_warning.emit,

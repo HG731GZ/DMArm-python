@@ -1,7 +1,6 @@
-"""六轴 UME 摩擦补偿、近零速运动判向和逐轴参数保存。"""
+"""六轴近零速运动判向、起动助力和逐轴参数保存。"""
 
-from collections import deque
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 import json
 from math import copysign, isfinite
 import os
@@ -19,8 +18,6 @@ class JointFriction:
     stiction_nm: float
     min_speed_rad_s: float
     max_speed_rad_s: float
-    velocity_gain_nm_s_per_rad: float
-    velocity_limit_nm: float
     reversal_gain: float = 1.0  # 旧参数文件没有此项时沿用原低速力矩。
     start_travel_rad: float = 0.010  # 旧参数文件沿用原先六轴共用的起动退出角位移，单位 rad。
 
@@ -32,8 +29,8 @@ class JointFriction:
         _, speed_limit, torque_limit = LIMITS[MOTOR_MODELS[node - 1]]
         if not self.min_speed_rad_s < self.max_speed_rad_s <= speed_limit:
             raise ValueError(f"J{node} 速度窗口须满足 0 ≤ 下限 < 上限 ≤ {speed_limit:g} rad/s")
-        if max(self.stiction_nm, self.stiction_nm * self.reversal_gain, self.velocity_limit_nm) > torque_limit:
-            raise ValueError(f"J{node} 基础低速力矩、乘换向倍率后的低速力矩和随速项上限均须 ≤ {torque_limit:g} N·m")
+        if max(self.stiction_nm, self.stiction_nm * self.reversal_gain) > torque_limit:
+            raise ValueError(f"J{node} 起动力矩及乘换向倍率后的力矩均须 ≤ {torque_limit:g} N·m")
 
     @property
     def speed_edge_rad_s(self):
@@ -41,18 +38,16 @@ class JointFriction:
         return 0.1 * (self.max_speed_rad_s - self.min_speed_rad_s)
 
     def torque_and_gain(self, velocity, start_weight, reversing):
-        """返回关节摩擦力矩和本拍实际乘在 Tₛ 上的倍率。随速项独立计算。"""
-        proportional = self.velocity_gain_nm_s_per_rad * velocity
-        viscous = max(-self.velocity_limit_nm, min(self.velocity_limit_nm, proportional))
+        """返回本拍的关节起动助力和乘在 Tₛ 上的倍率。"""
         speed = abs(velocity)
         if not start_weight or self.stiction_nm == 0 or not self.min_speed_rad_s < speed < self.max_speed_rad_s:
-            return viscous, 0.0
+            return 0.0, 0.0
         edge = self.speed_edge_rad_s
         x = min(1.0, (speed - self.min_speed_rad_s) / edge, (self.max_speed_rad_s - speed) / edge)
         weight = x * x * (3 - 2 * x)
         reversal_gain = 1.0 + (self.reversal_gain - 1.0) * start_weight if reversing else 1.0
         gain = weight * start_weight * reversal_gain
-        return viscous + copysign(self.stiction_nm * gain, velocity), gain
+        return copysign(self.stiction_nm * gain, velocity), gain
 
 
 class FrictionSettings:
@@ -67,12 +62,21 @@ class FrictionSettings:
         keys = tuple(f"J{i}" for i in range(1, 7))
         if not isinstance(records, dict) or records.keys() != set(keys):
             raise ValueError("摩擦参数文件须包含 J1～J6 六组参数")
-        try:
-            self.axes = tuple(JointFriction(**records[key]) for key in keys)
-        except TypeError as error:
-            raise ValueError(f"摩擦参数字段错误：{error}") from error
-        for node, axis in enumerate(self.axes, 1):
+        axes = []
+        for node, key in enumerate(keys, 1):
+            params = records[key]
+            if not isinstance(params, dict):
+                raise ValueError(f"{key} 摩擦参数须为 JSON 对象")
+            # 旧调参文件保留起动参数，两个已取消的随速字段在下次保存时自然移除。
+            params.pop("velocity_gain_nm_s_per_rad", None)
+            params.pop("velocity_limit_nm", None)
+            try:
+                axis = JointFriction(**params)
+            except TypeError as error:
+                raise ValueError(f"{key} 摩擦参数字段错误：{error}") from error
             axis.validate(node)
+            axes.append(axis)
+        self.axes = tuple(axes)
 
     def save_axis(self, node, axis):
         axis.validate(node)
@@ -104,16 +108,18 @@ class JointMotion:
     min_travel: float
     direction: int = 0
     start_armed: bool = False
+    reference_rad: float | None = None  # 待起动时冻结的位置，运动中沿已确认方向更新到最远位置。
     start_rad: float | None = None
     start_reversed: bool = False
     start_progress: float = 0.0
     quiet_since: float | None = None
     quiet_position: float = 0.0
-    peak_speeds: dict[int, float] = field(default_factory=lambda: {-1: 0.0, 1: 0.0})
+    peak_speed: float = 0.0
+    pending_peak_velocity: float = 0.0  # 判向前本段净位移同向的速度峰值，保留符号。
     stiction_gain: float = 0.0
 
-    def at_rest(self, position, below_speed_limit, sampled_at):
-        if not below_speed_limit:
+    def at_rest(self, position, quiet_sample, sampled_at):
+        if not quiet_sample:
             self.quiet_since = None
             return False
         if self.quiet_since is None or abs(position - self.quiet_position) >= self.min_travel:
@@ -121,37 +127,61 @@ class JointMotion:
             self.quiet_position = position
         return sampled_at - self.quiet_since >= self.rest_time_s
 
-    def startup_weight(self, position, travel, velocity, sampled_at, axis):
-        speed = abs(velocity)
-        if self.at_rest(position, speed <= axis.min_speed_rad_s, sampled_at):
-            self.start_armed = True
-            self.start_rad = None
-            self.peak_speeds[1] = self.peak_speeds[-1] = 0.0
-            return 0.0
+    def update_direction(self, position, velocity, below_rest_speed, sampled_at):
+        """从停稳位置判起动、从运动极值判折返，返回本拍速度是否支持已确认的方向。"""
+        if self.reference_rad is None:
+            self.reference_rad = position
+        travel = position - self.reference_rad
+        advancing = not self.start_armed and self.direction * travel > 0
+        if advancing:
+            self.reference_rad = position
+            travel = 0.0
 
-        # 判向窗可能晚于速度越过上限。先记各方向的峰值，回窗时仍能识别减速段。
-        direction = 1 if velocity > 0 else -1
-        peak = max(self.peak_speeds[direction], speed)
-        self.peak_speeds[direction] = peak
-        if abs(travel) < self.min_travel or travel * velocity <= 0:
-            self.start_rad = None
-            return 0.0
-        self.peak_speeds[-direction] = 0.0
-        reversing = direction == -self.direction
-        if self.start_armed or reversing:
-            self.start_rad = position
-            self.start_reversed = reversing
+        # 保留本段位移同向的峰值，能识别先超速再过位移门槛的减速段。回到参考位置即清除候选峰值。
+        velocity_agrees = travel * velocity > 0
+        reached_travel = abs(travel) >= self.min_travel
+        if self.pending_peak_velocity * travel <= 0:
+            self.pending_peak_velocity = 0.0
+        if velocity_agrees and abs(velocity) > abs(self.pending_peak_velocity):
+            self.pending_peak_velocity = velocity
+        if reached_travel and velocity_agrees:
+            direction = 1 if travel > 0 else -1
+            self.start_reversed = direction == -self.direction
+            # 接入已在运动的轴时只记录方向。停稳起动和已确认的折返各开启一次助力。
+            self.start_rad = position if self.start_armed or self.start_reversed else None
+            self.direction = direction
+            self.reference_rad = position
+            self.peak_speed = abs(self.pending_peak_velocity)
+            self.pending_peak_velocity = 0.0
             self.start_progress = 0.0
             self.start_armed = False
-        self.direction = direction
-        if self.start_rad is None:
+            self.quiet_since = None
+            return True
+
+        # 慢推仍在刷新同向极值时，重新计停稳时间。停稳位置只在进入停稳的那一拍锁存。
+        if self.at_rest(position, below_rest_speed and not advancing, sampled_at):
+            if not self.start_armed:
+                self.start_armed = True
+                self.reference_rad = position
+                self.start_rad = None
+                self.start_reversed = False
+            self.pending_peak_velocity = 0.0
+            return False
+        return not self.start_armed and not reached_travel and self.direction * velocity > 0
+
+    def startup_weight(self, position, velocity, below_rest_speed, sampled_at, axis, opposing_feedback=False):
+        if not self.update_direction(position, velocity, below_rest_speed, sampled_at) or self.start_rad is None:
             return 0.0
 
         # 行程走完或速度从峰值回落一个过渡带宽时，助力平滑退到零。码值抖动不会把进度倒回。
-        distance = direction * (position - self.start_rad)
+        speed = abs(velocity)
+        self.peak_speed = max(self.peak_speed, speed)
+        distance = self.direction * (self.reference_rad - self.start_rad)
         self.start_progress = max(self.start_progress, distance / axis.start_travel_rad,
-                                  (peak - speed) / axis.speed_edge_rad_s)
-        if peak >= axis.max_speed_rad_s or speed <= axis.min_speed_rad_s < peak or self.start_progress >= 1.0:
+                                  (self.peak_speed - speed) / axis.speed_edge_rad_s)
+        # 反向力反馈立即结束本次助力，反馈随后过零也须等下一次起动或换向。
+        if (opposing_feedback or self.peak_speed >= axis.max_speed_rad_s
+                or speed <= axis.min_speed_rad_s < self.peak_speed or self.start_progress >= 1.0):
             self.start_rad = None
             return 0.0
         remaining = 1.0 - self.start_progress
@@ -159,42 +189,44 @@ class JointMotion:
 
 
 class FrictionCompensation:
-    def __init__(self, settings, direction_window_s, min_travel_rad):
-        if not all(isfinite(v) and v > 0 for v in (direction_window_s, min_travel_rad)):
-            raise ValueError("摩擦判向时间窗和判向位移须为正的有限值")
+    def __init__(self, settings, *, rest_time_s, min_travel_rad, rest_code_ranges):
+        if not all(isfinite(v) and v > 0 for v in (rest_time_s, min_travel_rad)):
+            raise ValueError("摩擦停稳时间和判向位移须为正的有限值")
         self.settings = settings
-        self.window_s = direction_window_s
-        self.motion = tuple(JointMotion(direction_window_s, min_travel_rad) for _ in settings.axes)
-        self.history = deque()
+        self.rest_time_s = rest_time_s
+        self.rest_code_ranges = rest_code_ranges
+        self.motion = tuple(JointMotion(rest_time_s, min_travel_rad) for _ in settings.axes)
+        self.last_sample_at = None
         self.joint_torques = (0.0,) * 6
 
     def reset(self):
-        if self.history:
-            self.history.clear()
+        if self.last_sample_at is not None:
+            self.last_sample_at = None
             self.motion = tuple(JointMotion(m.rest_time_s, m.min_travel) for m in self.motion)
             self.joint_torques = (0.0,) * 6
 
-    def motor_torques(self, feedback, sampled_at, tuning_axis=None):
-        positions = tuple(fb.position for fb in feedback)
-        history = self.history
-        if history and sampled_at - history[-1][0] > self.window_s:
+    def motor_torques(self, feedback, sampled_at, tuning_axis=None, *, force_torque=None):
+        """按六轴反馈计算起动助力。force_torque 为本拍有效的电机侧阻抗力矩。"""
+        if self.last_sample_at is not None and sampled_at - self.last_sample_at > self.rest_time_s:
             self.reset()
-        if not history or sampled_at > history[-1][0]:
-            history.append((sampled_at, positions))
-        while history[0][0] < sampled_at - self.window_s:
-            history.popleft()
-        # 位移用未折返的原始角度求差，再与速度换到同一 DH 方向。
-        origin = history[0][1]
+        self.last_sample_at = sampled_at
         axes = self.settings.axes
         torques = [0.0] * len(feedback)
         indices = range(len(feedback)) if tuning_axis is None else (tuning_axis - 1,)
         for i in indices:
+            fb = feedback[i]
             ratio = Robot_UR.ratio[i]
-            velocity = feedback[i].velocity / ratio
-            travel = (positions[i] - origin[i]) / ratio
+            # 停稳使用死区置零前的码值，补偿使用控制器采信的速度。位置和速度均换到同一 DH 方向。
+            low, high = self.rest_code_ranges[i]
+            below_rest_speed = low <= fb.velocity_code <= high
+            motor_velocity = fb.velocity
+            velocity = motor_velocity / ratio
             axis = axes[i]
             motion = self.motion[i]
-            weight = motion.startup_weight(positions[i] / ratio, travel, velocity, sampled_at, axis)
+            # 在电机侧比较力矩与速度，J3 的反向传动也遵从同一判据。
+            opposing_feedback = force_torque is not None and force_torque[i] * motor_velocity < 0
+            weight = motion.startup_weight(fb.position / ratio, velocity, below_rest_speed, sampled_at,
+                                           axis, opposing_feedback)
             torques[i], motion.stiction_gain = axis.torque_and_gain(velocity, weight, motion.start_reversed)
         self.joint_torques = tuple(torques)
         return np.asarray(self.joint_torques) / Robot_UR.ratio

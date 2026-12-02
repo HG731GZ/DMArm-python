@@ -355,14 +355,15 @@ class CanWorker(Thread):
         if ctl and ctl.gravity_on and any(motors[n].mode == 1 for n in JOINTS):
             feedback = tuple(motors[n].feedback for n in JOINTS)
             torques = ctl.gravity_commands(feedback)
+            if force_torque is not None:
+                torques += force_torque
             settings = self.friction.settings
             friction_enabled = settings.enabled if self.tuning_axis is None else settings.tuning_enabled
             if include_friction and friction_enabled:
-                torques += self.friction.motor_torques(feedback, sampled_at, self.tuning_axis)
+                torques += self.friction.motor_torques(feedback, sampled_at, self.tuning_axis,
+                                                       force_torque=force_torque)
             else:
                 self.friction.reset()
-            if force_torque is not None:
-                torques += force_torque
             for node in JOINTS:
                 motor = motors[node]
                 if motor.mode == 1:

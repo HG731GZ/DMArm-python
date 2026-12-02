@@ -6,37 +6,43 @@
       "pmax_rad": 6.5,
       "vmax_rad_s": 5.0,
       "velocity_bias_codes": 0.0,
-      "velocity_deadband_codes": 2.0
+      "velocity_deadband_codes": 2.0,
+      "velocity_rest_threshold_codes": 2.0
     },
     "J2": {
       "pmax_rad": 6.5,
       "vmax_rad_s": 5.0,
       "velocity_bias_codes": 0.0,
-      "velocity_deadband_codes": 2.0
+      "velocity_deadband_codes": 2.0,
+      "velocity_rest_threshold_codes": 2.0
     },
     "J3": {
       "pmax_rad": 6.5,
       "vmax_rad_s": 5.0,
       "velocity_bias_codes": 0.0,
-      "velocity_deadband_codes": 2.0
+      "velocity_deadband_codes": 2.0,
+      "velocity_rest_threshold_codes": 2.0
     },
     "J4": {
       "pmax_rad": 6.5,
       "vmax_rad_s": 5.0,
       "velocity_bias_codes": 0.0,
-      "velocity_deadband_codes": 10.0
+      "velocity_deadband_codes": 6,
+      "velocity_rest_threshold_codes": 8.0
     },
     "J5": {
       "pmax_rad": 6.5,
       "vmax_rad_s": 5.0,
       "velocity_bias_codes": 0.0,
-      "velocity_deadband_codes": 9.0
+      "velocity_deadband_codes": 6,
+      "velocity_rest_threshold_codes": 10.0
     },
     "J6": {
       "pmax_rad": 6.5,
       "vmax_rad_s": 5.0,
       "velocity_bias_codes": 0.0,
-      "velocity_deadband_codes": 11.0
+      "velocity_deadband_codes": 6.0,
+      "velocity_rest_threshold_codes": 9.0
     }
   }
 }

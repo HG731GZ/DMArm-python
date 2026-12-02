@@ -1,19 +1,15 @@
 {
   "J1": {
-    "stiction_nm": 0.36,
+    "stiction_nm": 0.5100000000000001,
     "min_speed_rad_s": 0.0048828125,
     "max_speed_rad_s": 0.1953125,
-    "velocity_gain_nm_s_per_rad": 0.20000000000000004,
-    "velocity_limit_nm": 0.4,
     "reversal_gain": 1.3000000000000003,
-    "start_travel_rad": 0.013000000000000001
+    "start_travel_rad": 0.05
   },
   "J2": {
     "stiction_nm": 0.21,
     "min_speed_rad_s": 0.009765625,
     "max_speed_rad_s": 0.09765625,
-    "velocity_gain_nm_s_per_rad": 0.05,
-    "velocity_limit_nm": 0.4,
     "reversal_gain": 1.2000000000000002,
     "start_travel_rad": 0.015000000000000003
   },
@@ -21,36 +17,28 @@
     "stiction_nm": 0.5100000000000002,
     "min_speed_rad_s": 0.00732421875,
     "max_speed_rad_s": 0.17453,
-    "velocity_gain_nm_s_per_rad": 0,
-    "velocity_limit_nm": 0.4,
     "reversal_gain": 1.3000000000000003,
     "start_travel_rad": 0.018000000000000006
   },
   "J4": {
-    "stiction_nm": 0,
-    "min_speed_rad_s": 0.01745,
-    "max_speed_rad_s": 0.17453,
-    "velocity_gain_nm_s_per_rad": 0,
-    "velocity_limit_nm": 0.1,
-    "reversal_gain": 1.0,
+    "stiction_nm": 0.11999999999999998,
+    "min_speed_rad_s": 0.00732421875,
+    "max_speed_rad_s": 0.1953125,
+    "reversal_gain": 1.1,
     "start_travel_rad": 0.01
   },
   "J5": {
-    "stiction_nm": 0,
-    "min_speed_rad_s": 0.01745,
-    "max_speed_rad_s": 0.17453,
-    "velocity_gain_nm_s_per_rad": 0,
-    "velocity_limit_nm": 0.1,
-    "reversal_gain": 1.0,
+    "stiction_nm": 0.10999999999999999,
+    "min_speed_rad_s": 0.009765625,
+    "max_speed_rad_s": 0.244140625,
+    "reversal_gain": 1.1500000000000001,
     "start_travel_rad": 0.01
   },
   "J6": {
-    "stiction_nm": 0,
-    "min_speed_rad_s": 0.01745,
-    "max_speed_rad_s": 0.17453,
-    "velocity_gain_nm_s_per_rad": 0,
-    "velocity_limit_nm": 0.1,
-    "reversal_gain": 1.0,
-    "start_travel_rad": 0.01
+    "stiction_nm": 0.25000000000000006,
+    "min_speed_rad_s": 0.00244140625,
+    "max_speed_rad_s": 0.2685546875,
+    "reversal_gain": 1.6000000000000003,
+    "start_travel_rad": 0.05000000000000003
   }
 }

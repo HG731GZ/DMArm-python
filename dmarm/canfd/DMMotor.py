@@ -53,12 +53,13 @@ class RegisterReply(NamedTuple):
 
 
 class MotorVelocityCorrection(NamedTuple):
-    """电机反馈码的有符号零偏、对称死区半宽，以及采样时的位置和速度量程。"""
+    """电机反馈的零偏、输出死区半宽、摩擦停稳半宽（码），以及采样时的位置和速度量程。"""
 
     bias_codes: float
     deadband_codes: float
     pmax_rad: float
     vmax_rad_s: float
+    rest_threshold_codes: float | None = None  # 旧文件仅有输出死区，复采时沿用该值并补齐停稳半宽。
 
     def apply(self, centered_code):
         residual = centered_code - self.bias_codes
@@ -80,10 +81,15 @@ class MotorVelocityCorrection(NamedTuple):
                 deadband = axis["velocity_deadband_codes"]
                 if not (isfinite(bias) and isfinite(deadband) and deadband >= 0):
                     raise ValueError(f"J{node} 的零偏须为有限值，死区半宽须为非负有限值")
+                rest_threshold = None
+                if "velocity_rest_threshold_codes" in axis:
+                    rest_threshold = axis["velocity_rest_threshold_codes"]
+                    if type(rest_threshold) not in (int, float) or not isfinite(rest_threshold) or rest_threshold < 0:
+                        raise ValueError(f"J{node} 的停稳速度半宽须为非负有限码值")
                 pmax, vmax = axis["pmax_rad"], axis["vmax_rad_s"]
                 if not all(isfinite(limit) and limit > 0 for limit in (pmax, vmax)):
                     raise ValueError(f"J{node} 的校准 Pmax 和 Vmax 须为正的有限值")
-                corrections.append(cls(bias, deadband, pmax, vmax))
+                corrections.append(cls(bias, deadband, pmax, vmax, rest_threshold))
         except (KeyError, TypeError, ValueError) as error:
             raise ValueError(f"速度校准文件 {path.name} 无效：{error}") from error
         return tuple(corrections)
@@ -184,6 +190,22 @@ class DMMotor:
     def feedback_velocity_code(data):
         """从运动反馈帧取出 12 位原始速度码。"""
         return (data[3] << 4) | (data[4] >> 4)
+
+    @property
+    def velocity_center_code(self):
+        """供摩擦停稳判定使用的原始零速码，按反馈解码的会话设置计入零偏。"""
+        bias = self.velocity_correction.bias_codes if self.apply_velocity_correction else 0.0
+        return self.velocity_zero_code + bias
+
+    @property
+    def rest_velocity_code_range(self):
+        """按本轴停稳半宽及当前会话零偏，给出含两端的原始速度码范围。"""
+        calibration = self.velocity_correction
+        if calibration is None or calibration.rest_threshold_codes is None:
+            raise ValueError(f"速度校准文件的 J{self.node} 缺少 velocity_rest_threshold_codes，"
+                             "请填写停稳速度半宽或重新采集速度校准")
+        center = self.velocity_center_code
+        return center - calibration.rest_threshold_codes, center + calibration.rest_threshold_codes
 
     def decode_feedback(self, data, timestamp_us=None):
         """从同帧取出原始码。在线反馈带板卡时刻，单帧标定解码只换算速度码。"""
