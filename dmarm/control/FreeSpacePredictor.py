@@ -2,9 +2,45 @@
 
 from bisect import bisect_right
 from dataclasses import dataclass
+import json
 from math import isfinite, pi, sqrt
 
 import numpy as np
+
+from dmarm import PROJECT_DIR
+
+
+PREDICTION_CONFIG_PATH = PROJECT_DIR / "config" / "free_space_prediction.json"
+
+
+@dataclass
+class PredictionConfig:
+    """自由空间模型和位置补偿设置，六轴数组按 J1～J6 排列。"""
+
+    enabled: bool
+    position_weight: list[float]
+    speed_limit_rad_s: list[float]
+    accel_positive_rad_s2: list[float]
+    accel_negative_rad_s2: list[float]
+    braking_rad_s2: list[float]
+    delay_s: list[float]
+    step_s: float
+
+    @classmethod
+    def load(cls):
+        with PREDICTION_CONFIG_PATH.open(encoding="utf-8") as stream:
+            try:
+                config = cls(**json.load(stream))
+            except (TypeError, ValueError) as error:
+                raise ValueError(f"自由空间预测配置 {PREDICTION_CONFIG_PATH.name} 无效：{error}") from error
+        if type(config.enabled) is not bool:
+            raise ValueError("自由空间预测开关 enabled 须为 true 或 false")
+        return config
+
+    def model_parameters(self):
+        return FreeSpaceParameters(self.speed_limit_rad_s, self.accel_positive_rad_s2,
+                                   self.accel_negative_rad_s2, self.braking_rad_s2, self.delay_s, self.step_s)
+
 
 @dataclass
 class FreeSpaceParameters:
@@ -25,6 +61,19 @@ class FreeSpaceParameters:
             setattr(self, name, values)
         if not isfinite(self.step_s) or self.step_s <= 0:
             raise ValueError("预测积分步长须为正的有限秒数")
+
+
+def advance_joint(position, velocity, target, speed, accel_positive, accel_negative, braking, step):
+    """在线预测与离线辨识共用的单轴积分，角度取最短差，反向先制动到零。"""
+    error = pi - (pi - (target - position)) % (2 * pi)
+    goal = (1. if error >= 0 else -1.) * min(speed, sqrt(2 * braking * abs(error)))
+    change = goal - velocity
+    speeding = velocity * change >= 0
+    rate = (accel_positive if goal >= 0 else accel_negative) if speeding else braking
+    next_velocity = velocity + max(-rate * step, min(rate * step, change))
+    if velocity * next_velocity < 0 and not speeding:
+        next_velocity = 0.
+    return position + .5 * (velocity + next_velocity) * step, next_velocity
 
 
 class FreeSpacePredictor:
@@ -68,17 +117,9 @@ class FreeSpacePredictor:
                 hi = max(0, bisect_right(times, self.origin + min(left + 1, self.tick) * step) - 1)
                 q0, q1 = float(commands[lo].q[axis]), float(commands[hi].q[axis])
                 target = q0 + fraction * (pi - (pi - (q1 - q0)) % (2 * pi))
-                error = pi - (pi - (target - self.q[axis])) % (2 * pi)
-                goal = (1. if error >= 0 else -1.) * min(speed, sqrt(2 * braking * abs(error)))
-                velocity = self.dq[axis]
-                change = goal - velocity
-                speeding = velocity * change >= 0
-                rate = (accel_positive if goal >= 0 else accel_negative) if speeding else braking
-                next_dq = velocity + max(-rate * step, min(rate * step, change))
-                # 反向先制动到零，下一积分步再按新方向起步。
-                if velocity * next_dq < 0 and not speeding:
-                    next_dq = 0.
-                q.append(self.q[axis] + .5 * (velocity + next_dq) * step)
+                next_q, next_dq = advance_joint(self.q[axis], self.dq[axis], target, speed,
+                                                accel_positive, accel_negative, braking, step)
+                q.append(next_q)
                 dq.append(next_dq)
             self.q, self.dq = q, dq
             self.tick += 1

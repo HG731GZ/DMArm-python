@@ -11,13 +11,13 @@ from types import SimpleNamespace
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as settings
 from dmarm.canfd.DMMotor import Feedback
 from dmarm.control.ArmController import ArmController
-from dmarm.control.FreeSpacePredictor import FreeSpaceParameters
+from dmarm.control.FreeSpacePredictor import PredictionConfig
 from dmarm.control.Robot_UR import ArmModel, Robot_UR
 from dmarm.teleop.TeleopLog import CSV_COLUMNS, TIMING_COLUMNS, TeleopSample
 from dmarm.teleop.UdpClass import MasterCommand, SlaveFrame
@@ -43,20 +43,19 @@ def read_motor_feedback(row, name):
 
 
 def main():
+    prediction = PredictionConfig.load()
     parser = argparse.ArgumentParser(description="按当前控制参数离线预览已有轨迹；不连接 CAN 或 UDP。")
     parser.add_argument("source", type=Path, help="输入遥操作日志")
     parser.add_argument("--output", type=Path, required=True, help="预览输出目录")
     parser.add_argument("--prediction", action="store_true", help="在离线预览中启用预测位置补偿")
-    parser.add_argument("--weight", type=float, nargs=6, default=settings.FORCE_FEEDBACK_PREDICTION_WEIGHT,
-                        help="J1～J6 的预测位置补偿权重，默认读取 main.py")
+    parser.add_argument("--weight", type=float, nargs=6, default=prediction.position_weight,
+                        help="J1～J6 的预测位置补偿权重，默认读取自由空间预测配置")
     args = parser.parse_args()
     with args.source.open(encoding="utf-8-sig", newline="") as source:
         numeric = [i for i, name in enumerate(next(csv.reader(source))) if name not in TIMING_COLUMNS]
     raw = np.genfromtxt(args.source, delimiter=",", names=True, encoding="utf-8-sig", usecols=numeric,
                         missing_values="NULL", filling_values=np.nan)
-    p = FreeSpaceParameters(settings.FREE_SPACE_SPEED_LIMIT_RAD_S, settings.FREE_SPACE_ACCEL_POSITIVE_RAD_S2,
-                            settings.FREE_SPACE_ACCEL_NEGATIVE_RAD_S2, settings.FREE_SPACE_BRAKING_RAD_S2,
-                            settings.FREE_SPACE_DELAY_S, settings.FREE_SPACE_STEP_S)
+    p = prediction.model_parameters()
     arm_model = ArmModel.from_urdf(settings.ARM_MODEL_URDF)
     ctl = ArmController(settings.UR_HOME_RAD, settings.GRAVITY_GAIN, settings.GRAVITY_AXES,
                         arm_model=arm_model, gravity_data=arm_model.model.createData(),
@@ -138,7 +137,10 @@ def main():
             writer.writerow(sample.csv_row(0.))
     dt = np.r_[np.diff(t), 0.] * evaluated
     duration = sum(dt)
-    rms = lambda values: np.sqrt(np.sum(values ** 2 * dt[:, None], axis=0) / duration)
+
+    def rms(values):
+        return np.sqrt(np.sum(values ** 2 * dt[:, None], axis=0) / duration)
+
     work = np.sum(np.maximum(0, -torque * groups["master_dq_rad_s"]) * dt[:, None], axis=0)
     original_rms, output_rms = rms(original), rms(torque)
     result = dict(说明="按固定的历史轨迹预览当前控制器与日志序列化；未打开 CAN 或 UDP，不模拟人机闭环。",

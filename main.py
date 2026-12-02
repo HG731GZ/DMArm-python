@@ -13,7 +13,7 @@ from dmarm.canfd.CanConfig import (
 )
 from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker
 from dmarm.control.ArmController import ArmController
-from dmarm.control.FreeSpacePredictor import FreeSpaceParameters
+from dmarm.control.FreeSpacePredictor import PredictionConfig
 from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSettings
 from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN, Robot_UR
 from dmarm.teleop.TeleopLog import TeleopLog
@@ -59,17 +59,6 @@ FORCE_FEEDBACK_VELOCITY_FILTER_S = 0.010  # 日志中速度差的一阶低通时
 # J1～J6 关节侧反馈分量的对称上限，单位 N·m；0 关闭该轴的弹簧和阻尼。
 FORCE_FEEDBACK_LIMIT_NM = (6, 6, 6, 2, 2, 2)
 
-# True 时预测按权重抵消原始主从弹簧，最多抵消到零。False 时使用原始弹簧。两种模式均另加主端本地阻尼。
-FORCE_FEEDBACK_PREDICTION_ENABLED = True
-FORCE_FEEDBACK_PREDICTION_WEIGHT = (0.95, 0.95, 0.95, 0.95, 0.95, 0.95)  # J1～J6 位置补偿权重，无量纲，范围 0～1；0 不补偿，1 全补偿
-# 以下采用 2026-11-24 无接触日志的速度差分辨识结果，依次对应 J1～J6。
-FREE_SPACE_SPEED_LIMIT_RAD_S = (0.734, 0.773, 0.755, 0.925, 0.889, 0.885)  # 预测速度上限，rad/s
-FREE_SPACE_ACCEL_POSITIVE_RAD_S2 = (6.134876, 3.580531, 3.924482, 10.721505, 10.734643, 9.488518)  # 正向起步幅值，rad/s²
-FREE_SPACE_ACCEL_NEGATIVE_RAD_S2 = (6.113493, 2.549822, 2.591227, 9.804715, 9.251685, 12.863736)  # 负向起步幅值，rad/s²
-FREE_SPACE_BRAKING_RAD_S2 = (8.559878, 6.437806, 6.325182, 11.855675, 11.749363, 22.444958)  # 双向制动幅值，rad/s²
-FREE_SPACE_DELAY_S = (0.057, 0.072, 0.074, 0.034, 0.034, 0.034)  # 含显式加减速模型的等效滞后，s
-FREE_SPACE_STEP_S = 0.0025  # 预测器固定积分步长，s；与离线回放保持一致
-
 UR_HOME_RAD = (-pi/2, -pi/2, -pi/2, -pi/2, pi/2, 0)  # DH 预设关节角，单位 rad
 PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
 
@@ -91,6 +80,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ui = ui = Ui_Form1()
         ui.setupUi(self)
         self.limits_warning.connect(self.show_limits_warning, QtCore.Qt.QueuedConnection)
+        self.prediction_config = PredictionConfig.load()
+        self.prediction_model = self.prediction_config.model_parameters()
         self.friction_settings = FrictionSettings(FRICTION_CONFIG_PATH)
         self.friction_dialog = FrictionDialog(self, self.friction_settings, FRICTION_TUNING_STEP_NM,
                                               self.request_tuning_axis)
@@ -182,7 +173,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.udp = UdpClass((UDP_LOCAL_IP, UDP_LOCAL_PORT),
                                 (UDP_REMOTE_IP, self.ui.remotePort.value()), UDP_TIMEOUT_S,
                                 session_changed=self.udp_session_changed.emit,
-                                command_history_s=UDP_TIMEOUT_S + max(FREE_SPACE_DELAY_S) + 2 * FREE_SPACE_STEP_S)
+                                command_history_s=(UDP_TIMEOUT_S + max(self.prediction_model.delay)
+                                                   + 2 * self.prediction_model.step_s))
         except OSError as error:
             self.ui.udpStatus.setText(f"打开 UDP 失败：{error}")
             return
@@ -342,18 +334,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_device(self):
         try:
             bus = create_can_bus()
-            prediction = FreeSpaceParameters(FREE_SPACE_SPEED_LIMIT_RAD_S, FREE_SPACE_ACCEL_POSITIVE_RAD_S2,
-                                             FREE_SPACE_ACCEL_NEGATIVE_RAD_S2, FREE_SPACE_BRAKING_RAD_S2,
-                                             FREE_SPACE_DELAY_S, FREE_SPACE_STEP_S)
             controller = ArmController(UR_HOME_RAD, GRAVITY_GAIN, GRAVITY_AXES,
                                        arm_model=self.arm_model, gravity_data=self.arm_model.model.createData(),
                                        force_stiffness=FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD,
                                        force_damping=FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD,
                                        force_velocity_filter_s=FORCE_FEEDBACK_VELOCITY_FILTER_S,
                                        force_limit=FORCE_FEEDBACK_LIMIT_NM,
-                                       force_prediction_enabled=FORCE_FEEDBACK_PREDICTION_ENABLED,
-                                       force_prediction_weight=FORCE_FEEDBACK_PREDICTION_WEIGHT,
-                                       free_space_parameters=prediction)
+                                       force_prediction_enabled=self.prediction_config.enabled,
+                                       force_prediction_weight=self.prediction_config.position_weight,
+                                       free_space_parameters=self.prediction_model)
             friction = FrictionCompensation(
                 self.friction_settings, rest_time_s=FRICTION_REST_TIME_S, min_travel_rad=FRICTION_DIRECTION_TRAVEL_RAD,
                 rest_code_ranges=tuple(bus.motors[node].rest_velocity_code_range for node in JOINTS),
