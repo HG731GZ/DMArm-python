@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>TuningWindow</class>
+ <widget class="QMainWindow" name="TuningWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>920</width><height>710</height></rect></property>
+  <property name="windowTitle"><string>DMArm · MIT 位置调参</string></property>
+  <widget class="QWidget" name="centralWidget">
+   <layout class="QVBoxLayout" name="mainLayout">
+    <item><layout class="QHBoxLayout" name="deviceLayout">
+     <item><widget class="QPushButton" name="canButton"><property name="text"><string>打开 CAN FD</string></property></widget></item>
+     <item><widget class="QPushButton" name="enableButton"><property name="text"><string>开启六轴重力补偿</string></property></widget></item>
+     <item><widget class="QPushButton" name="releaseButton"><property name="text"><string>停止动作，恢复拖动</string></property></widget></item>
+     <item><widget class="QPushButton" name="disableButton"><property name="text"><string>六轴失能</string></property></widget></item>
+    </layout></item>
+    <item><widget class="QLabel" name="statusLabel"><property name="text"><string>CAN FD 未打开，可先设置增益或载入日志。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+    <item><widget class="QTabWidget" name="tabs">
+     <widget class="QWidget" name="controlTab"><attribute name="title"><string>调参</string></attribute>
+      <layout class="QVBoxLayout" name="controlLayout">
+       <item><widget class="QGroupBox" name="gainsGroup"><property name="title"><string>电机 MIT 增益</string></property>
+        <layout class="QGridLayout" name="gainsLayout">
+         <item row="0" column="1"><widget class="QLabel" name="axis1"><property name="text"><string>J1</string></property></widget></item>
+         <item row="0" column="2"><widget class="QLabel" name="axis2"><property name="text"><string>J2</string></property></widget></item>
+         <item row="0" column="3"><widget class="QLabel" name="axis3"><property name="text"><string>J3</string></property></widget></item>
+         <item row="0" column="4"><widget class="QLabel" name="axis4"><property name="text"><string>J4</string></property></widget></item>
+         <item row="0" column="5"><widget class="QLabel" name="axis5"><property name="text"><string>J5</string></property></widget></item>
+         <item row="0" column="6"><widget class="QLabel" name="axis6"><property name="text"><string>J6</string></property></widget></item>
+         <item row="1" column="0"><widget class="QLabel" name="kpLabel"><property name="text"><string>Kp (N·m/rad)</string></property></widget></item>
+         <item row="1" column="1"><widget class="QDoubleSpinBox" name="kp1"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.1</double></property></widget></item>
+         <item row="1" column="2"><widget class="QDoubleSpinBox" name="kp2"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.1</double></property></widget></item>
+         <item row="1" column="3"><widget class="QDoubleSpinBox" name="kp3"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.1</double></property></widget></item>
+         <item row="1" column="4"><widget class="QDoubleSpinBox" name="kp4"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.1</double></property></widget></item>
+         <item row="1" column="5"><widget class="QDoubleSpinBox" name="kp5"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.1</double></property></widget></item>
+         <item row="1" column="6"><widget class="QDoubleSpinBox" name="kp6"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.1</double></property></widget></item>
+         <item row="2" column="0"><widget class="QLabel" name="kdLabel"><property name="text"><string>Kd (N·m·s/rad)</string></property></widget></item>
+         <item row="2" column="1"><widget class="QDoubleSpinBox" name="kd1"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+         <item row="2" column="2"><widget class="QDoubleSpinBox" name="kd2"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+         <item row="2" column="3"><widget class="QDoubleSpinBox" name="kd3"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+         <item row="2" column="4"><widget class="QDoubleSpinBox" name="kd4"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+         <item row="2" column="5"><widget class="QDoubleSpinBox" name="kd5"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+         <item row="2" column="6"><widget class="QDoubleSpinBox" name="kd6"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+         <item row="3" column="0"><widget class="QLabel" name="poseLabel"><property name="text"><string>实测 DH 角 (°)</string></property></widget></item>
+         <item row="3" column="1"><widget class="QLabel" name="pose1"><property name="text"><string>—</string></property></widget></item>
+         <item row="3" column="2"><widget class="QLabel" name="pose2"><property name="text"><string>—</string></property></widget></item>
+         <item row="3" column="3"><widget class="QLabel" name="pose3"><property name="text"><string>—</string></property></widget></item>
+         <item row="3" column="4"><widget class="QLabel" name="pose4"><property name="text"><string>—</string></property></widget></item>
+         <item row="3" column="5"><widget class="QLabel" name="pose5"><property name="text"><string>—</string></property></widget></item>
+         <item row="3" column="6"><widget class="QLabel" name="pose6"><property name="text"><string>—</string></property></widget></item>
+         <item row="4" column="0"><widget class="QPushButton" name="saveGainsButton"><property name="text"><string>保存增益</string></property></widget></item>
+        </layout></widget></item>
+       <item><widget class="QGroupBox" name="stepGroup"><property name="title"><string>单轴增量阶跃（其余五轴 PV 持位）</string></property>
+        <layout class="QHBoxLayout" name="stepLayout">
+         <item><widget class="QComboBox" name="stepAxis">
+          <item><property name="text"><string>J1</string></property></item>
+          <item><property name="text"><string>J2</string></property></item>
+          <item><property name="text"><string>J3</string></property></item>
+          <item><property name="text"><string>J4</string></property></item>
+          <item><property name="text"><string>J5</string></property></item>
+          <item><property name="text"><string>J6</string></property></item>
+         </widget></item>
+         <item><widget class="QLabel" name="deltaLabel"><property name="text"><string>相对当前位置</string></property></widget></item>
+         <item><widget class="QDoubleSpinBox" name="deltaBox"><property name="suffix"><string> °</string></property><property name="minimum"><double>-30</double></property><property name="maximum"><double>30</double></property><property name="singleStep"><double>0.5</double></property><property name="value"><double>3</double></property></widget></item>
+         <item><widget class="QLabel" name="durationLabel"><property name="text"><string>保持时间</string></property></widget></item>
+         <item><widget class="QDoubleSpinBox" name="durationBox"><property name="suffix"><string> s</string></property><property name="minimum"><double>0.5</double></property><property name="maximum"><double>60</double></property><property name="singleStep"><double>0.5</double></property><property name="value"><double>3</double></property></widget></item>
+         <item><widget class="QPushButton" name="stepButton"><property name="text"><string>开始阶跃</string></property></widget></item>
+        </layout></widget></item>
+       <item><widget class="QGroupBox" name="playbackGroup"><property name="title"><string>日志轨迹回放</string></property>
+        <layout class="QVBoxLayout" name="playbackLayout">
+         <item><layout class="QHBoxLayout" name="fileLayout" stretch="0,0,1">
+          <item><widget class="QComboBox" name="sourceBox">
+           <item><property name="text"><string>主端轨迹</string></property></item>
+           <item><property name="text"><string>从端轨迹</string></property></item>
+          </widget></item>
+          <item><widget class="QPushButton" name="loadButton"><property name="text"><string>选择日志…</string></property></widget></item>
+          <item><widget class="QLabel" name="fileLabel"><property name="text"><string>未载入轨迹</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+         </layout></item>
+         <item><layout class="QHBoxLayout" name="moveLayout">
+          <item><widget class="QLabel" name="rateLabel"><property name="text"><string>播放倍速</string></property></widget></item>
+          <item><widget class="QDoubleSpinBox" name="rateBox"><property name="suffix"><string> ×</string></property><property name="minimum"><double>0.1</double></property><property name="maximum"><double>4</double></property><property name="singleStep"><double>0.1</double></property><property name="value"><double>1</double></property></widget></item>
+          <item><widget class="QPushButton" name="approachButton"><property name="text"><string>移至轨迹起点</string></property></widget></item>
+          <item><widget class="QPushButton" name="playButton"><property name="text"><string>确认开始播放</string></property></widget></item>
+         </layout></item>
+        </layout></widget></item>
+       <item><spacer name="controlSpace"><property name="orientation"><enum>Qt::Vertical</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>10</height></size></property></spacer></item>
+      </layout>
+     </widget>
+     <widget class="QWidget" name="resultTab"><attribute name="title"><string>响应曲线</string></attribute>
+      <layout class="QVBoxLayout" name="resultLayout">
+       <item><layout class="QHBoxLayout" name="resultHeader" stretch="1,0">
+        <item><widget class="QLabel" name="resultLabel"><property name="text"><string>完成阶跃或回放后显示六轴目标与实测曲线。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+        <item><widget class="QPushButton" name="exportButton"><property name="text"><string>导出本次数据…</string></property></widget></item>
+       </layout></item>
+       <item><widget class="ResponsePlot" name="plot" native="true"/></item>
+      </layout>
+     </widget>
+    </widget></item>
+    <item><widget class="QPlainTextEdit" name="messages"><property name="maximumSize"><size><width>16777215</width><height>72</height></size></property><property name="readOnly"><bool>true</bool></property><property name="maximumBlockCount"><number>200</number></property></widget></item>
+   </layout>
+  </widget>
+ </widget>
+ <customwidgets><customwidget><class>ResponsePlot</class><extends>QWidget</extends><header>MITPositionTuning.plot</header></customwidget></customwidgets>
+ <resources/>
+ <connections/>
+</ui>

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>FollowWindow</class>
+ <widget class="QMainWindow" name="FollowWindow">
+  <property name="geometry"><rect><x>0</x><y>0</y><width>860</width><height>665</height></rect></property>
+  <property name="windowTitle"><string>双电机 MIT 跟随 · ZLG CAN FD</string></property>
+  <widget class="QWidget" name="centralWidget"><layout class="QVBoxLayout" name="mainLayout">
+   <item><layout class="QHBoxLayout" name="deviceLayout">
+    <item><widget class="QPushButton" name="connectButton"><property name="text"><string>连接并读取两台电机</string></property></widget></item>
+    <item><widget class="QPushButton" name="startButton"><property name="text"><string>开始跟随</string></property></widget></item>
+    <item><widget class="QPushButton" name="stopButton"><property name="text"><string>停止并失能两轴</string></property></widget></item>
+    <item><widget class="QPushButton" name="saveButton"><property name="text"><string>导出本次 CSV…</string></property></widget></item>
+   </layout></item>
+   <item><widget class="QLabel" name="statusLabel"><property name="text"><string>CAN FD 未连接。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QGroupBox" name="paramsGroup"><property name="title"><string>0x02 跟随设置</string></property>
+    <layout class="QGridLayout" name="paramsLayout">
+     <item row="0" column="0"><widget class="QLabel" name="kpLabel"><property name="text"><string>Kp (N·m/rad)</string></property></widget></item>
+     <item row="0" column="1"><widget class="QDoubleSpinBox" name="kpBox"><property name="decimals"><number>2</number></property><property name="maximum"><double>500</double></property><property name="singleStep"><double>0.2</double></property></widget></item>
+     <item row="0" column="2"><widget class="QLabel" name="kdLabel"><property name="text"><string>Kd (N·m·s/rad)</string></property></widget></item>
+     <item row="0" column="3"><widget class="QDoubleSpinBox" name="kdBox"><property name="decimals"><number>3</number></property><property name="maximum"><double>5</double></property><property name="singleStep"><double>0.01</double></property></widget></item>
+     <item row="0" column="4" rowspan="2"><widget class="QPushButton" name="applyButton"><property name="text"><string>应用到当前跟随</string></property></widget></item>
+     <item row="1" column="0"><widget class="QLabel" name="referenceLabel"><property name="text"><string>位置参考</string></property></widget></item>
+     <item row="1" column="1"><widget class="QComboBox" name="referenceBox">
+      <item><property name="text"><string>从起始位置跟随角位移</string></property></item>
+      <item><property name="text"><string>跟随 0x01 绝对角</string></property></item>
+     </widget></item>
+     <item row="1" column="2"><widget class="QLabel" name="velocityLabel"><property name="text"><string>速度参考</string></property></widget></item>
+     <item row="1" column="3"><widget class="QComboBox" name="velocityBox">
+      <item><property name="text"><string>跟随 0x01 实测速度</string></property></item>
+      <item><property name="text"><string>零速度（阻尼）</string></property></item>
+     </widget></item>
+    </layout>
+   </widget></item>
+   <item><widget class="QLabel" name="motorLabel"><property name="text"><string>0x01 自由手转，0x02 使用 MIT 跟随。两轴力矩前馈均为零。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><widget class="QLabel" name="limitsLabel"><property name="text"><string>连接后显示两台电机各自的 Pmax、Vmax、Tmax。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><layout class="QHBoxLayout" name="measurementLayout">
+    <item><widget class="QLabel" name="rateLabel"><property name="text"><string>目标 1000 Hz　实测 —　漏拍 —</string></property></widget></item>
+    <item><widget class="QLabel" name="errorLabel"><property name="text"><string>误差 —　PD 估算 —　反馈力矩 —</string></property></widget></item>
+   </layout></item>
+   <item><widget class="FollowPlot" name="plot" native="true"/></item>
+  </layout></widget>
+ </widget>
+ <customwidgets><customwidget><class>FollowPlot</class><extends>QWidget</extends><header>MITMotorFollow.plot</header></customwidget></customwidgets>
+ <resources/>
+ <connections/>
+</ui>

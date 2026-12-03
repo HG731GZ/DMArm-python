@@ -37,6 +37,7 @@ class USBCANFD:
             raise ValueError("电机软件输出力矩上限须按 J1～J6 填写六项")
         self.motors = {i: DMMotor(i, model, limit) for i, (model, limit) in
                        enumerate(zip(MOTOR_MODELS, (*joint_torque_limits, None)), 1)}
+        self.feedback_ids = {node: 0x10 + node for node in self.motors}
         self.tx = self.rx = self.failed = 0
         self.on_feedback = None
         self.log_frames = True  # 控制逐帧收发明细，设备状态和故障独立上报
@@ -91,9 +92,12 @@ class USBCANFD:
         for frame in frames:
             if log is not None and self.log_frames:
                 log(f"RX {frame}")
-            motor = self.motors.get(frame.can_id - 0x10)
-            if motor is None or frame.extended or not frame.is_data or len(frame.data) != 8:
+            if frame.extended or not frame.is_data or len(frame.data) != 8:
                 continue
+            node = frame.data[0] & 0x0F
+            if self.feedback_ids.get(node) != frame.can_id:
+                continue
+            motor = self.motors[node]
             kind = motor.accept(frame.data, expected.get(motor.node) if expected else None,
                                 timestamp_us=frame.timestamp)
             if kind is not None:

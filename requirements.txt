@@ -2,3 +2,4 @@
 PyQt5>=5.15,<5.16
 numpy>=1.26,<2.3
 scipy>=1.11,<2
+matplotlib>=3.7,<4
