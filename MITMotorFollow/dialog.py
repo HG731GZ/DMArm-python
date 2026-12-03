@@ -7,7 +7,7 @@ from pathlib import Path
 from time import perf_counter
 
 import numpy as np
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from dmarm import PROJECT_DIR
 from dmarm.canfd.CanProcess import CanProcessLost
@@ -33,6 +33,7 @@ class FollowWindow(QtWidgets.QMainWindow):
         self.capture_id = 0
         self.history = bytearray()
         self.drawn_at = 0.
+        self.log_directory = None
         ui.kpBox.setValue(initial.kp)
         ui.kdBox.setValue(initial.kd)
         ui.velocityBox.setCurrentIndex(0 if initial.use_leader_velocity else 1)
@@ -42,6 +43,7 @@ class FollowWindow(QtWidgets.QMainWindow):
         ui.applyButton.clicked.connect(lambda: self.submit("apply", (self.settings(),)))
         ui.stopButton.clicked.connect(lambda: self.submit("stop"))
         ui.saveButton.clicked.connect(self.save)
+        ui.openLogButton.clicked.connect(self.open_log_directory)
         ui.kpBox.valueChanged.connect(self.update_controls)
         ui.kdBox.valueChanged.connect(self.update_controls)
         ui.velocityBox.currentIndexChanged.connect(self.update_controls)
@@ -109,6 +111,13 @@ class FollowWindow(QtWidgets.QMainWindow):
             if self.view is not None and self.view.running:
                 self.ui.plot.show_trace(np.frombuffer(self.history, dtype=SAMPLE_DTYPE), False)
                 error += "。两轴失能状态须现场确认"
+                # 收发进程已退出，界面仍可在本轮文件中追加自己观测到的断连时刻。
+                try:
+                    with (self.log_directory / "events.log").open("a", encoding="utf-8") as stream:
+                        stamp = datetime.now().astimezone().isoformat(timespec="milliseconds")
+                        stream.write(f"{stamp}  [界面检测到连接中断] {error}\n")
+                except OSError as exc:
+                    self.ui.logLabel.setText(f"无法追加断连记录　{self.log_directory}　{exc}")
             self.view = None
             self.pending = None
             if op == "close" and not error:
@@ -137,6 +146,11 @@ class FollowWindow(QtWidgets.QMainWindow):
         self.history.extend(view.samples)
         ui = self.ui
         ui.statusLabel.setText(view.message)
+        if view.log_directory or view.log_error:
+            self.log_directory = Path(view.log_directory) if view.log_directory else None
+            name = self.log_directory.relative_to(PROJECT_DIR) if self.log_directory else ""
+            ui.logLabel.setText(f"本次自动日志　{name}" if not view.log_error else f"自动日志异常　{name}　{view.log_error}")
+            ui.openLogButton.setEnabled(self.log_directory is not None)
         if view.limits:
             limits = [f"0x{n:02X} {STATUS_NAMES.get(status, '未知')}　±{p:g} rad / ±{v:g} rad/s / ±{t:g} N·m"
                       for n, status, (p, v, t) in zip(NODES, view.statuses, view.limits)]
@@ -183,6 +197,10 @@ class FollowWindow(QtWidgets.QMainWindow):
                 self.ui.statusLabel.setText(f"已导出 {name}")
             except OSError as error:
                 self.ui.statusLabel.setText(f"导出失败：{error}")
+
+    def open_log_directory(self):
+        if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.log_directory))):
+            self.ui.statusLabel.setText(f"请在资源管理器中打开 {self.log_directory}")
 
     def closeEvent(self, event):
         if not self.connected and self.inflight is None:

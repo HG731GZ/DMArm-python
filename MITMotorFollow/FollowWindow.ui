@@ -12,6 +12,10 @@
     <item><widget class="QPushButton" name="saveButton"><property name="text"><string>导出本次 CSV…</string></property></widget></item>
    </layout></item>
    <item><widget class="QLabel" name="statusLabel"><property name="text"><string>CAN FD 未连接。</string></property><property name="wordWrap"><bool>true</bool></property></widget></item>
+   <item><layout class="QHBoxLayout" name="logLayout" stretch="1,0">
+    <item><widget class="QLabel" name="logLabel"><property name="text"><string>开始跟随后自动保存逐拍数据和停止原因。</string></property><property name="wordWrap"><bool>true</bool></property><property name="textInteractionFlags"><set>Qt::TextSelectableByMouse</set></property></widget></item>
+    <item><widget class="QPushButton" name="openLogButton"><property name="enabled"><bool>false</bool></property><property name="text"><string>打开本次日志目录</string></property></widget></item>
+   </layout></item>
    <item><widget class="QGroupBox" name="paramsGroup"><property name="title"><string>0x02 跟随设置</string></property>
     <layout class="QGridLayout" name="paramsLayout">
      <item row="0" column="0"><widget class="QLabel" name="kpLabel"><property name="text"><string>Kp (N·m/rad)</string></property></widget></item>
