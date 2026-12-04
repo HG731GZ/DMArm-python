@@ -7,6 +7,8 @@ from threading import Condition, Thread
 from time import monotonic, perf_counter
 
 from dmarm.control.ArmController import PredictionObservation
+from dmarm.control.FrictionCompensation import FrictionDecision
+from dmarm.control.FrictionTuningLog import FrictionTuningSample
 from .CanProcess import CanProcessLost
 from .DMMotor import MODE_NAMES, Read
 from .USBCANFD import OperationInterrupted
@@ -77,13 +79,14 @@ class CanWorker(Thread):
     managed_name = "六轴和夹钳"
 
     def __init__(self, bus, listen_only, speed_limit, pose_period, *, queued_cycles, force_feedback_max_age, friction,
-                 limits_warning,
+                 limits_warning, friction_log=None,
                  force_requires_slave_follow=True, controller=None, slave_link=None):
         super().__init__(name="DMArm-Control")
         self.bus = bus
         self.limits_warning = limits_warning
         self.controller = controller
         self.friction = friction
+        self.friction_log = friction_log
         self.tuning_axis = None
         if not isfinite(force_feedback_max_age) or force_feedback_max_age <= 0:
             raise ValueError("力反馈六轴采样时限须为正的有限秒数")
@@ -128,6 +131,7 @@ class CanWorker(Thread):
             # 滤波器会原地更新数组，发布快照时复制六轴数值供异步记录。
             velocity_error = self.controller.filtered_velocity_error if self.controller is not None else None
             local_damping = self.controller.local_damping_torque if self.controller is not None else None
+            tuning_motion = self.friction.motion[self.tuning_axis - 1] if self.tuning_axis else None
             self.state = Snapshot(
                 self.bus.started, bool(self.current or self.pending), self.first_read,
                 frozenset(self.verified), frozenset(self.owned), frozenset(self.uncertain),
@@ -146,7 +150,7 @@ class CanWorker(Thread):
                 self.bus.hz if self.streaming else 0.0,
                 min(self.bus.motors[n].feedback_at for n in self.managed_nodes), self.remote_action,
                 self.tuning_axis, self.friction.joint_torques[self.tuning_axis - 1] if self.tuning_axis else 0.0,
-                self.friction.motion[self.tuning_axis - 1].stiction_gain if self.tuning_axis else 0.0,
+                tuning_motion.stiction_gain if tuning_motion is not None else 0.0,
             )
 
     def snapshot(self):
@@ -223,7 +227,7 @@ class CanWorker(Thread):
     def disable(self, nodes):
         """即使某轴失联，也给其余目标逐台发失能。仅状态回读 0 才销账。"""
         self.streaming = False
-        self.tuning_axis = None
+        self.set_tuning_axis(None)
         self.clear_force_feedback()
         self.invalidate_sample()
         self.targets.clear()
@@ -344,6 +348,7 @@ class CanWorker(Thread):
     def cycle(self, *, include_friction=True):
         ctl = self.controller
         motors = self.bus.motors
+        tuning_sample = None
         sampled_at = self.refresh_cycle_feedback()
         if self.remote_action:
             self.update_remote()
@@ -360,8 +365,7 @@ class CanWorker(Thread):
             settings = self.friction.settings
             friction_enabled = settings.enabled if self.tuning_axis is None else settings.tuning_enabled
             if include_friction and friction_enabled:
-                torques += self.friction.motor_torques(feedback, sampled_at, self.tuning_axis,
-                                                       force_torque=force_torque)
+                torques += self.friction.motor_torques(motors, self.tuning_axis, force_torque=force_torque)
             else:
                 self.friction.reset()
             for node in JOINTS:
@@ -369,6 +373,18 @@ class CanWorker(Thread):
                 if motor.mode == 1:
                     torque = max(-motor.output_limit, min(motor.output_limit, torques[node - 1]))
                     self.targets[node] = motor.command_id, motor.encode_mit(0, 0, torque, 0, 0)
+            node = self.tuning_axis
+            if node is not None and self.friction_log is not None and motors[node].mode == 1:
+                index = node - 1
+                decision = self.friction.tuning_decision
+                if decision is None:
+                    reason = "调参开关关闭" if include_friction else "交接或停止撤力"
+                    decision = FrictionDecision(settings.axes[index], "", reason)
+                # 下一次收发会覆盖电机反馈，在这里配对本拍输入、判定和已编码的目标。
+                tuning_sample = FrictionTuningSample(
+                    node, self.bus.cycles, feedback[index], friction_enabled, decision,
+                    self.friction.joint_torques[index], torques[index],
+                    motors[node].joint_command_value(1, self.targets[node][1]))
         expires_at = sampled_at + self.bus.command_max_age
         if force_torque is not None:
             expires_at = min(expires_at, sampled_at + self.force_feedback_max_age)
@@ -381,6 +397,8 @@ class CanWorker(Thread):
             self.force_output_pending = True
         self.transmit_cycle(sampled_at, expires_at, wait_applied)
         self.force_output_pending = force_torque is not None
+        if tuning_sample is not None:
+            self.friction_log.record(tuning_sample, self.bus.submitted, self.bus.applied)
 
     def check_enabled_feedback(self, nodes):
         for node in nodes:
@@ -399,7 +417,7 @@ class CanWorker(Thread):
             self.cycle(include_friction=False)
         self.bus.request("stop")
         self.streaming = False
-        self.tuning_axis = None
+        self.set_tuning_axis(None)
         self.invalidate_sample()
         self.report("周期发送已停止，发送队列已清空")
 
@@ -451,6 +469,11 @@ class CanWorker(Thread):
         else:
             self.cycle(include_friction=False)
 
+    def set_tuning_axis(self, node):
+        if self.tuning_axis is not None and self.friction_log is not None:
+            self.friction_log.end_session()
+        self.tuning_axis = node
+
     def select_tuning_axis(self, node):
         """先确认其余轴原位 PV 持位，再将所选轴交给 MIT；结束时锁住最后一轴。"""
         if not self.state.can_tune:
@@ -459,7 +482,7 @@ class CanWorker(Thread):
         if node is not None and node not in JOINTS:
             raise ValueError("摩擦调参只支持 J1～J6")
         self.hold_other_axes(node, latch_pv=self.tuning_axis is None)
-        self.tuning_axis = node
+        self.set_tuning_axis(node)
         self.friction.settings.tuning_enabled = node is not None
         if node is not None:
             # 其余五轴已确认持位，从所选轴的首个 MIT 周期起开启该轴补偿。
@@ -813,7 +836,7 @@ class CanWorker(Thread):
     def connection_lost(self, error):
         self.uncertain.update(self.owned)
         self.streaming = self.tracking = False
-        self.tuning_axis = None
+        self.set_tuning_axis(None)
         self.faulted = True
         self.report(str(error))
 
@@ -844,6 +867,7 @@ class CanWorker(Thread):
                         self.connection_lost(error)
                     except (ZlgError, OSError) as error:
                         self.report(str(error))
+            self.set_tuning_axis(None)
             self.done = True
             self.current = None
             self.publish()

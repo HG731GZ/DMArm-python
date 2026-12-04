@@ -3,7 +3,7 @@
 from dataclasses import replace
 from math import degrees
 
-from PyQt5 import QtCore, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets
 
 from dmarm.canfd.DMMotor import LIMITS, MOTOR_MODELS, VELOCITY_HALF_RANGE_CODES
 from dmarm.control.Robot_UR import Robot_UR
@@ -13,7 +13,7 @@ from .ui_FrictionDialog import Ui_FrictionDialog
 class FrictionDialog(QtWidgets.QDialog):
     save_error = QtCore.pyqtSignal(str)
 
-    def __init__(self, parent, settings, torque_steps, request_axis):
+    def __init__(self, parent, settings, torque_steps, request_axis, log_directory):
         super().__init__(parent)
         self.ui = ui = Ui_FrictionDialog()
         ui.setupUi(self)
@@ -22,6 +22,7 @@ class FrictionDialog(QtWidgets.QDialog):
         self.settings = settings
         self.torque_steps = torque_steps
         self.request_axis = request_axis
+        self.log_directory = log_directory
         self.state = None
         self.finishing = False
         self.fields = {
@@ -30,6 +31,9 @@ class FrictionDialog(QtWidgets.QDialog):
             "start_travel_rad": ui.startTravelBox,
             "min_speed_rad_s": ui.minSpeedBox,
             "max_speed_rad_s": ui.maxSpeedBox,
+            "position_deadband_codes": ui.positionDeadbandBox,
+            "reversal_confirm_ms": ui.reversalConfirmBox,
+            "micro_assist_ratio": ui.microAssistBox,
         }
         self.speed_labels = {
             "min_speed_rad_s": ui.minSpeedValue,
@@ -45,6 +49,9 @@ class FrictionDialog(QtWidgets.QDialog):
         ui.frictionEnabledBox.clicked.connect(self.set_tuning_friction)
         ui.startButton.clicked.connect(self.start_axis)
         ui.finishButton.clicked.connect(self.reject)
+        ui.openLogButton.clicked.connect(self.open_log_directory)
+        ui.openLogButton.setToolTip(str(log_directory))
+        ui.openLogButton.setEnabled(log_directory.is_dir())
         self.load_axis()
 
     @property
@@ -53,6 +60,14 @@ class FrictionDialog(QtWidgets.QDialog):
 
     def set_tuning_friction(self, enabled):
         self.settings.tuning_enabled = enabled
+
+    def show_log_status(self, message):
+        self.ui.logStatus.setText(message)
+        self.ui.openLogButton.setEnabled(self.log_directory.is_dir())
+
+    def open_log_directory(self):
+        if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(self.log_directory))):
+            self.show_log_status(f"无法打开日志目录：{self.log_directory}")
 
     def load_axis(self):
         self.typed_speed_limits.clear()
@@ -176,8 +191,10 @@ class FrictionDialog(QtWidgets.QDialog):
                 self.set_speed_range(fb.vmax)
             velocity = fb.velocity / Robot_UR.ratio[index]
             magnitude = abs(velocity) / self.speed_per_code
+            ui.positionValue.setText(f"{fb.position_code} 码")
             ui.speedValue.setText(f"{fb.velocity_code} 码　{velocity:.5f} rad/s　幅值 {magnitude:g} 码")
         else:
+            ui.positionValue.setText("—")
             ui.speedValue.setText("—")
         ui.torqueValue.setText(f"{state.tuning_friction_nm:.4f} N·m　×{state.tuning_stiction_gain:.2f}"
                                if editing else "—")

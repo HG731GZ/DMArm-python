@@ -4,6 +4,11 @@ from math import isfinite, nan
 from typing import NamedTuple
 
 
+def position_code_delta(code, reference):
+    """取两个 16 位位置码之间的有符号短程位移，跨量程边界时保持方向。"""
+    return (code - reference + 32768) % 65536 - 32768
+
+
 class VelocityFilterParameters(NamedTuple):
     acceleration_noise_ratio: float  # 连续白加速度谱密度与单帧位置测量方差之比，单位 s⁻³
     blend_start: float  # 开始混入位置估速的 |dq| / Vmax，无量纲
@@ -35,8 +40,7 @@ class PositionVelocityFilter:
             return nan, 0.0
 
         dt = (stamp_us - previous[1]) * 1e-6
-        # 先取 16 位有符号码差，连续转动跨过位置量程边界时仍是本拍的位移。
-        delta = (code - previous[0] + 32768) % 65536 - 32768
+        delta = position_code_delta(code, previous[0])
         noise = self.parameters.acceleration_noise_ratio
         if self.speed_codes_s is None:
             # 两帧建立初速。两次独立位置测量各贡献一份归一化方差。

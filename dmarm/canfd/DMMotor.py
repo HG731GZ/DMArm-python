@@ -53,7 +53,7 @@ class RegisterReply(NamedTuple):
 
 
 class MotorVelocityCorrection(NamedTuple):
-    """电机反馈的零偏、输出死区半宽、摩擦停稳半宽（码），以及采样时的位置和速度量程。"""
+    """电机速度反馈的零偏、输出死区及静止噪声半宽（码），以及采样时的位置和速度量程。"""
 
     bias_codes: float
     deadband_codes: float
@@ -193,13 +193,13 @@ class DMMotor:
 
     @property
     def velocity_center_code(self):
-        """供摩擦停稳判定使用的原始零速码，按反馈解码的会话设置计入零偏。"""
+        """按反馈解码的会话设置计入零偏，给出原始速度码的零速中心。"""
         bias = self.velocity_correction.bias_codes if self.apply_velocity_correction else 0.0
         return self.velocity_zero_code + bias
 
     @property
     def rest_velocity_code_range(self):
-        """按本轴停稳半宽及当前会话零偏，给出含两端的原始速度码范围。"""
+        """给出静止标定的原始速度噪声带（含两端），供助力筛选速度峰值和反向读数。"""
         calibration = self.velocity_correction
         if calibration is None or calibration.rest_threshold_codes is None:
             raise ValueError(f"速度校准文件的 J{self.node} 缺少 velocity_rest_threshold_codes，"

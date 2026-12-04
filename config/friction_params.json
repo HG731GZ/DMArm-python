@@ -3,42 +3,60 @@
     "stiction_nm": 0.5100000000000001,
     "min_speed_rad_s": 0.0048828125,
     "max_speed_rad_s": 0.1953125,
-    "reversal_gain": 1.3000000000000003,
-    "start_travel_rad": 0.05
+    "reversal_gain": 0.9999999999999998,
+    "start_travel_rad": 0.1,
+    "position_deadband_codes": 0,
+    "micro_assist_ratio": 1.0,
+    "reversal_confirm_ms": 8
   },
   "J2": {
     "stiction_nm": 0.21,
     "min_speed_rad_s": 0.009765625,
     "max_speed_rad_s": 0.09765625,
     "reversal_gain": 1.2000000000000002,
-    "start_travel_rad": 0.015000000000000003
+    "start_travel_rad": 0.015000000000000003,
+    "position_deadband_codes": 2,
+    "micro_assist_ratio": 0.25,
+    "reversal_confirm_ms": 8
   },
   "J3": {
     "stiction_nm": 0.5100000000000002,
     "min_speed_rad_s": 0.00732421875,
     "max_speed_rad_s": 0.17453,
     "reversal_gain": 1.3000000000000003,
-    "start_travel_rad": 0.018000000000000006
+    "start_travel_rad": 0.018000000000000006,
+    "position_deadband_codes": 2,
+    "micro_assist_ratio": 0.25,
+    "reversal_confirm_ms": 8
   },
   "J4": {
     "stiction_nm": 0.11999999999999998,
     "min_speed_rad_s": 0.00732421875,
     "max_speed_rad_s": 0.1953125,
     "reversal_gain": 1.1,
-    "start_travel_rad": 0.01
+    "start_travel_rad": 0.01,
+    "position_deadband_codes": 2,
+    "micro_assist_ratio": 0.25,
+    "reversal_confirm_ms": 8
   },
   "J5": {
     "stiction_nm": 0.10999999999999999,
     "min_speed_rad_s": 0.009765625,
     "max_speed_rad_s": 0.244140625,
     "reversal_gain": 1.1500000000000001,
-    "start_travel_rad": 0.01
+    "start_travel_rad": 0.01,
+    "position_deadband_codes": 2,
+    "micro_assist_ratio": 0.25,
+    "reversal_confirm_ms": 8
   },
   "J6": {
     "stiction_nm": 0.25000000000000006,
     "min_speed_rad_s": 0.00244140625,
     "max_speed_rad_s": 0.2685546875,
     "reversal_gain": 1.6000000000000003,
-    "start_travel_rad": 0.05000000000000003
+    "start_travel_rad": 0.05000000000000003,
+    "position_deadband_codes": 2,
+    "micro_assist_ratio": 0.25,
+    "reversal_confirm_ms": 8
   }
 }

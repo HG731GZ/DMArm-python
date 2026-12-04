@@ -15,6 +15,7 @@ from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker
 from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import PredictionConfig
 from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSettings
+from dmarm.control.FrictionTuningLog import FrictionTuningLog
 from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN, Robot_UR
 from dmarm.teleop.TeleopLog import TeleopLog
 from dmarm.teleop.TeleopPublisher import TeleopPublisher
@@ -45,9 +46,10 @@ GRAVITY_GAIN = CAD_GRAVITY_GAIN  # J1～J6 的电机侧重力矩倍率，无单�
 VELOCITY_CALIBRATION_ENABLED = True  # 六轴反馈速度 v 的零偏和死区开关，位置差分估速独立运行
 VELOCITY_CALIBRATION_PATH = VELOCITY_CALIBRATION_FILE  # 静止标定脚本写入，主端打开 CAN 时读取
 
-FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 逐轴保存摩擦参数，退出角位移用 rad，速度窗口用 rad/s
-FRICTION_REST_TIME_S = 0.08  # 速度、位置连续满足停稳条件的时间，单位 s
-FRICTION_DIRECTION_TRAVEL_RAD = 0.0008  # 从停稳位置起动或从同向极值折返的确认净位移，单位 rad（约 0.046°）
+FRICTION_CONFIG_PATH = PROJECT_DIR / "config" / "friction_params.json"  # 逐轴保存位置死区（码）、一码折返确认时长（ms）、助力和速度窗等参数
+FRICTION_TUNING_LOG_DIR = PROJECT_DIR / "logs" / "friction_tuning"  # 手动调轴时逐拍记录的 CSV 目录
+FRICTION_REST_TIME_S = 0.08  # 按位置码确认停稳的时间，也是起动后无同向位移进展的撤力时限，单位 s
+FRICTION_RISE_TIME_S = 0.020  # 助力上升一个 Tₛ 所需的最短时间，单位 s，位置和速度助力共用
 FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m
 
 FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0 会关闭力反馈并禁用按钮
@@ -70,6 +72,7 @@ def create_can_bus(*, raw_velocity=False):
 
 class MainWindow(QtWidgets.QMainWindow):
     limits_warning = QtCore.pyqtSignal(str)
+    friction_log_message = QtCore.pyqtSignal(str)
     teleop_log_message = QtCore.pyqtSignal(str)
     teleop_log_error = QtCore.pyqtSignal(object, str)
     # 两个 ID 使用 Python 整数传递，保留完整的 64 位。
@@ -84,8 +87,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.prediction_model = self.prediction_config.model_parameters()
         self.friction_settings = FrictionSettings(FRICTION_CONFIG_PATH)
         self.friction_dialog = FrictionDialog(self, self.friction_settings, FRICTION_TUNING_STEP_NM,
-                                              self.request_tuning_axis)
+                                              self.request_tuning_axis, FRICTION_TUNING_LOG_DIR)
         self.friction_dialog.save_error.connect(ui.frameLog.appendPlainText)
+        self.friction_log_message.connect(self.friction_dialog.show_log_status, QtCore.Qt.QueuedConnection)
+        self.friction_log_message.connect(ui.frameLog.appendPlainText, QtCore.Qt.QueuedConnection)
         ui.frictionButton.clicked.connect(self.open_friction_dialog)
         self.arm_model = ArmModel.from_urdf(ARM_MODEL_URDF)
         self.display_data = self.arm_model.model.createData()
@@ -147,13 +152,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self.udp_session_changed.connect(self.log_udp_session, QtCore.Qt.QueuedConnection)
         self.teleop_log_error.connect(self.log_write_failed)
         self.teleop_log = TeleopLog(PROJECT_DIR / "logs", self.teleop_log_message.emit, self.teleop_log_error.emit)
+        self.friction_log = FrictionTuningLog(FRICTION_TUNING_LOG_DIR, self.friction_log_message.emit)
         self.publisher = TeleopPublisher(UDP_SEND_PERIOD_MS / 1000, QUERY_TIMEOUT_S, TELEOP_LOG_ENABLED,
                                         self.latest_state, self.teleop_log, self.teleop_log_message.emit)
         ui.publishMaster.toggled.connect(self.publisher.set_publishing)
         ui.logButton.clicked.connect(self.publisher.set_recording)
         self.teleop_log.start()
+        self.friction_log.start()
         self.publisher.start()
         QtWidgets.QApplication.instance().aboutToQuit.connect(self.publisher.close)
+        QtWidgets.QApplication.instance().aboutToQuit.connect(self.friction_log.close)
 
     def latest_state(self):
         worker = self.worker
@@ -344,13 +352,13 @@ class MainWindow(QtWidgets.QMainWindow):
                                        force_prediction_weight=self.prediction_config.position_weight,
                                        free_space_parameters=self.prediction_model)
             friction = FrictionCompensation(
-                self.friction_settings, rest_time_s=FRICTION_REST_TIME_S, min_travel_rad=FRICTION_DIRECTION_TRAVEL_RAD,
+                self.friction_settings, rest_time_s=FRICTION_REST_TIME_S, rise_time_s=FRICTION_RISE_TIME_S,
                 rest_code_ranges=tuple(bus.motors[node].rest_velocity_code_range for node in JOINTS),
             )
             self.worker = CanWorker(
                 bus, self.ui.listenOnly.isChecked(), speed_limit=PV_SPEED_LIMIT_RAD_S,
                 pose_period=POSE_PERIOD_S, queued_cycles=CANFD_USE_TX_QUEUE,
-                friction=friction,
+                friction=friction, friction_log=self.friction_log,
                 force_feedback_max_age=FORCE_FEEDBACK_MAX_AGE_S,
                 force_requires_slave_follow=FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW,
                 controller=controller, slave_link=self.udp, limits_warning=self.limits_warning.emit,
