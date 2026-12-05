@@ -25,8 +25,9 @@ class TeleopPublisher(Thread):
 
     def master_ready(self, state):
         return bool(state and state.opened and not state.faulted and not state.uncertain
-                    and state.coherent and perf_counter() - state.feedback_at <= self.timeout
-                    and all(fb and fb.status in (0, 1) for _, fb in state.motors))
+                    and state.coherent and perf_counter() - state.joint_feedback_at <= self.timeout
+                    and all(fb and fb.status in (0, 1) for _, fb in state.motors[:6])
+                    and (state.motors[6][1] is None or state.motors[6][1].status in (0, 1)))
 
     def changed(self):
         self.revision += 1
@@ -91,7 +92,8 @@ class TeleopPublisher(Thread):
         if publishing:
             if not link.error and self.master_ready(state):
                 q, dq = Robot_UR.joint_state(tuple(fb for _, fb in state.motors[:6]))
-                payload = master_payload(q, dq, state.motors[6][1].position)
+                tool = state.motors[6][1]
+                payload = master_payload(q, dq, tool.position if tool is not None else 0.0)
                 try:
                     packet = link.send(payload, session, q)
                 except OSError as error:

@@ -31,11 +31,12 @@ class SlaveFrame:
     torque: tuple
     teleop_state: int
     ddq: tuple
+    measured_torque: tuple  # 从端补偿实测关节力矩，按 J1～J6 排列，单位 N·m
     received: float
     wall_time: float
     generation: int
-    timing: FeedbackTiming | None = None  # 旧日志离线预览没有 v2 字段
-    t4_us: int | None = None
+    timing: FeedbackTiming
+    t4_us: int
 
 
 class FeedbackOrder:

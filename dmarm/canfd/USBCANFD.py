@@ -38,6 +38,8 @@ class USBCANFD:
         self.motors = {i: DMMotor(i, model, limit) for i, (model, limit) in
                        enumerate(zip(MOTOR_MODELS, (*joint_torque_limits, None)), 1)}
         self.feedback_ids = {node: 0x10 + node for node in self.motors}
+        self.tool_present = True  # 检测前仍将示教器列入整臂操作。
+        self.tool_query_at = None
         self.tx = self.rx = self.failed = 0
         self.on_feedback = None
         self.log_frames = True  # 控制逐帧收发明细，设备状态和故障独立上报
@@ -106,7 +108,7 @@ class USBCANFD:
                     self.on_feedback(motor)
         return replies
 
-    def exchange(self, frames, expected, checkpoint, log=None, *, disabling=False, queued=False):
+    def exchange(self, frames, expected, checkpoint, log=None, *, disabling=False, queued=False, probe_tool=False):
         """清理已到达的接收帧，发送一批，分别匹配这一批各节点的应答。"""
         try:
             self.receive(log=log)
@@ -146,17 +148,51 @@ class USBCANFD:
                 if zero_motor is not None:
                     zero_motor.reset_velocity_filter()
                 return replies
+        if probe_tool and not any(node == 7 for node, _ in replies):
+            return replies
         self.failed += len(missing)
         detail = "、".join(f"ID {node} {kind.value}" for node, kind in sorted(missing))
         raise ZlgError(f"{detail}应答超时")
 
-    def read(self, node, kind, checkpoint, log=None):
+    def mark_tool_absent(self):
+        self.tool_present = False
+        self.tool_query_at = None
+        tool = self.motors[7]
+        tool.mode = tool.feedback = None
+        tool.feedback_at = 0.0
+        tool.reset_velocity_filter()
+
+    def exchange_joint_feedback(self, frames, joint_expected, checkpoint, *, tool_requested, queued=False):
+        """六轴收齐即交付本轮，示教器可在后续轮次回包。"""
+        if tool_requested and self.tool_query_at is None:
+            self.tool_query_at = perf_counter()
+        replies = self.exchange(frames, joint_expected, checkpoint, queued=queued)
+        if self.tool_query_at is not None:
+            if self.motors[7].feedback_at >= self.tool_query_at:
+                self.tool_query_at = None
+            elif perf_counter() - self.tool_query_at >= self.timeout:
+                self.mark_tool_absent()
+        return replies
+
+    def read_pose(self, nodes, checkpoint):
+        expected = {n: Read.STATUS for n in nodes if n != 7}
+        frames = [(PARAM_ID, Read.STATUS.payload(n)) for n in nodes]
+        self.exchange_joint_feedback(frames, expected, checkpoint, tool_requested=7 in nodes)
+
+    def read(self, node, kind, checkpoint, log=None, *, optional_tool=False):
         motor = self.motors[node]
+        if optional_tool:
+            self.tool_present = True
+            self.tool_query_at = None
         if kind is Read.MODE:
             motor.mode = None
         elif kind is Read.STATUS:
             motor.feedback = None
-        self.exchange([(PARAM_ID, kind.payload(node))], {node: kind}, checkpoint, log)
+        replies = self.exchange([(PARAM_ID, kind.payload(node))], {node: kind}, checkpoint, log,
+                                probe_tool=optional_tool)
+        if optional_tool and (node, kind) not in replies:
+            self.mark_tool_absent()
+            return None
         return motor.mode if kind is Read.MODE else motor.feedback
 
     def read_limits(self, node, checkpoint):
@@ -200,7 +236,9 @@ class USBCANFD:
             motor = self.motors[node]
             try:
                 if not coherent or motor.mode not in (1, 2, 3, 4):
-                    mode = self.read(node, Read.MODE, uninterrupted, log)
+                    mode = self.read(node, Read.MODE, uninterrupted, log, optional_tool=node == 7)
+                    if mode is None:
+                        raise ZlgError("示教器未应答")
                     if mode not in (1, 2, 3, 4):
                         raise ZlgError(f"ID {node} 模式寄存器值 {mode} 未识别")
                 acknowledged = True
@@ -210,7 +248,9 @@ class USBCANFD:
                 except (ZlgError, OSError) as error:
                     acknowledged = False
                     log(f"ID {node} 失能帧：{error}")
-                fb = self.read(node, Read.STATUS, uninterrupted, log)
+                fb = self.read(node, Read.STATUS, uninterrupted, log, optional_tool=node == 7)
+                if fb is None:
+                    raise ZlgError("示教器未应答")
                 if fb.status != 0:
                     raise ZlgError(f"回读 {fb.status_text}")
             except (ZlgError, OSError) as error:

@@ -68,7 +68,7 @@ def main():
     t = raw["elapsed_s"]
     groups = {}
     for side, fields in (("master", ("q_rad", "dq_rad_s")),
-                         ("slave", ("q_rad", "dq_rad_s", "torque_nm", "ddq_rad_s2"))):
+                         ("slave", ("q_rad", "dq_rad_s", "torque_nm", "ddq_rad_s2", "measured_torque_nm"))):
         for field in fields:
             groups[side + "_" + field] = np.column_stack([raw[f"{side}_j{i}_{field}"] for i in range(1, 7)])
     history = deque()
@@ -96,17 +96,16 @@ def main():
             while len(history) > 1 and history[1].sent_at < now - retention:
                 history.popleft()
             wall = raw["slave_received_unix_s"][k]
-            frame_key = (src["slave_session"], src["fb_seq"]) if "fb_seq" in src else wall
+            frame_key = (src["slave_session"], src["fb_seq"])
             if frame_key != previous_key:
-                timing = (FeedbackTiming(*(int(src[name]) for name in FeedbackTiming._fields))
-                          if src.get("t4_us") not in (None, "NULL") else None)
+                timing = FeedbackTiming(*(int(src[name]) for name in FeedbackTiming._fields))
                 received = float(now - (raw["time_unix_s"][k] - wall))
                 frame = SlaveFrame(tuple(groups["slave_q_rad"][k]), int(raw["slave_mode"][k]),
                                    tuple(raw[f"slave_gripper_{field}"][k] for field in ("open", "current_raw", "position_raw")),
                                    tuple(groups["slave_dq_rad_s"][k]), tuple(groups["slave_torque_nm"][k]),
                                    int(raw["slave_teleop_state"][k]), tuple(groups["slave_ddq_rad_s2"][k]),
-                                   received, float(wall), int(raw["slave_generation"][k]),
-                                   timing, int(src["t4_us"]) if timing else None)
+                                   tuple(groups["slave_measured_torque_nm"][k]), received, float(wall),
+                                   int(raw["slave_generation"][k]), timing, int(src["t4_us"]))
                 previous_key = frame_key
             feedback = tuple(read_motor_feedback(src, f"j{i}") for i in range(1, 7))
             begin = perf_counter()
@@ -121,7 +120,7 @@ def main():
                                       -ctl.force_limit, ctl.force_limit)
                 evaluated[k] = True
             elapsed.append(perf_counter() - begin)
-            grip = read_motor_feedback(src, "gripper")
+            grip = None if src["master_gripper_motor_status"] == "NULL" else read_motor_feedback(src, "gripper")
             # 候选力矩写入真实日志序列化入口；开关状态及 MIT 指令列保留原日志，不代表预览力矩已实际输出。
             state = SimpleNamespace(opened=True, faulted=False,
                 feedback_at=float(now - raw["master_feedback_max_age_ms"][k] / 1000),

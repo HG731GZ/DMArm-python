@@ -16,6 +16,7 @@ from .zlgcan import ZlgError
 
 JOINTS = tuple(range(1, 7))
 ALL = (*JOINTS, 7)
+READ_ORDER = (7, *JOINTS)  # 先探测可拆示教器，再取得新鲜的六轴反馈。
 PRIORITY = {"stop": 1, "disable": 2, "disable_all": 3, "close": 4}
 
 
@@ -38,6 +39,7 @@ class Snapshot:
     opened: bool
     busy: bool
     first_read: bool
+    active_nodes: frozenset
     verified: frozenset
     owned: frozenset
     uncertain: frozenset
@@ -62,7 +64,8 @@ class Snapshot:
     failed: int
     cycles: int
     hz: float
-    feedback_at: float
+    joint_feedback_at: float
+    tool_feedback_at: float
     remote_action: str
     tuning_axis: int | None
     tuning_friction_nm: float
@@ -72,6 +75,19 @@ class Snapshot:
     def can_tune(self):
         return (self.opened and self.streaming and self.coherent and not self.uncertain
                 and not self.faulted and self.owned.issuperset(JOINTS))
+
+    @property
+    def feedback_at(self):
+        if self.motors[6][1] is None:
+            return self.joint_feedback_at
+        return min(self.joint_feedback_at, self.tool_feedback_at)
+
+    def with_fresh_tool_feedback(self, timeout):
+        """界面、UDP 和日志都只使用当前有效的示教器测量。"""
+        mode, fb = self.motors[6]
+        if fb is not None and (7 not in self.active_nodes or perf_counter() - self.tool_feedback_at > timeout):
+            return replace(self, motors=(*self.motors[:6], (mode, None)))
+        return self
 
 
 class CanWorker(Thread):
@@ -124,6 +140,18 @@ class CanWorker(Thread):
         self.faulted = False
         self.publish()
 
+    @property
+    def active_nodes(self):
+        return self.managed_nodes if self.bus.tool_present else JOINTS
+
+    @property
+    def active_owned(self):
+        return self.owned.intersection(self.active_nodes)
+
+    @property
+    def active_uncertain(self):
+        return self.uncertain.intersection(self.active_nodes)
+
     def publish(self):
         if not self.streaming:
             self.observe_idle_velocities()
@@ -132,9 +160,10 @@ class CanWorker(Thread):
             velocity_error = self.controller.filtered_velocity_error if self.controller is not None else None
             local_damping = self.controller.local_damping_torque if self.controller is not None else None
             tuning_motion = self.friction.motion[self.tuning_axis - 1] if self.tuning_axis else None
+            active = frozenset(self.active_nodes)
             self.state = Snapshot(
                 self.bus.started, bool(self.current or self.pending), self.first_read,
-                frozenset(self.verified), frozenset(self.owned), frozenset(self.uncertain),
+                active, active & self.verified, active & self.owned, active & self.uncertain,
                 self.streaming, bool(self.controller and self.controller.gravity_on),
                 self.force_link is not None,
                 tuple(velocity_error) if velocity_error is not None else None,
@@ -148,7 +177,7 @@ class CanWorker(Thread):
                 tuple((m.mode_text, m.feedback) for m in self.bus.motors.values()),
                 self.message, self.bus.tx, self.bus.rx, self.bus.failed, self.bus.cycles,
                 self.bus.hz if self.streaming else 0.0,
-                min(self.bus.motors[n].feedback_at for n in self.managed_nodes), self.remote_action,
+                min(self.bus.motors[n].feedback_at for n in JOINTS), self.bus.motors[7].feedback_at, self.remote_action,
                 self.tuning_axis, self.friction.joint_torques[self.tuning_axis - 1] if self.tuning_axis else 0.0,
                 tuning_motion.stiction_gain if tuning_motion is not None else 0.0,
             )
@@ -158,25 +187,29 @@ class CanWorker(Thread):
             messages = tuple(self.events)
             self.events.clear()
             state = replace(self.state, busy=bool(self.current or self.pending))
-        return state, messages
+        return state.with_fresh_tool_feedback(self.bus.timeout), messages
 
     def latest_state(self):
         state = self.state
         if not state.streaming or not state.command_until:
-            return state
+            return state.with_fresh_tool_feedback(self.bus.timeout)
         latest = self.bus.latest_motion(state.cycles)
         if latest is not None:
-            command, cycles, hz, tx, rx, failed, records = latest
+            command, cycles, hz, tx, rx, failed, tool_present, records = latest
             motors = tuple((MODE_NAMES.get(mode, "—"), fb) for mode, fb, _ in records)
-            if all(a[0] == b[0] for a, b in zip(state.motors, motors)):
+            active = state.active_nodes if tool_present else frozenset(JOINTS)
+            if all(state.motors[n - 1][0] == motors[n - 1][0] for n in active):
                 commands = list(state.commands)
                 for node, mode, (_, data) in command.targets:
                     if node in JOINTS:
                         commands[node - 1] = self.bus.motors[node].joint_command_value(mode, data)
-                return replace(state, cycles=cycles, hz=hz, tx=tx, rx=rx, failed=failed, motors=motors,
-                               commands=tuple(commands), feedback_at=min(records[n - 1][2] for n in self.managed_nodes),
-                               joint_sample_at=min(r[2] for r in records[:6]), command_until=command.expires_at)
-        return state if perf_counter() < state.command_until else None
+                joint_stamp = min(r[2] for r in records[:6])
+                state = replace(state, cycles=cycles, hz=hz, tx=tx, rx=rx, failed=failed, motors=motors,
+                                active_nodes=active, owned=state.owned & active, commands=tuple(commands),
+                                joint_feedback_at=joint_stamp,
+                                tool_feedback_at=records[6][2], joint_sample_at=joint_stamp,
+                                command_until=command.expires_at)
+        return state.with_fresh_tool_feedback(self.bus.timeout) if perf_counter() < state.command_until else None
 
     def log(self, message):
         with self.cv:
@@ -212,11 +245,12 @@ class CanWorker(Thread):
             if self.pending and PRIORITY.get(self.pending[0], 0) > PRIORITY.get(self.current, 0):
                 raise OperationInterrupted()
 
-    def mode(self, node, check=None):
-        return self.bus.read_mode(node, check or self.checkpoint, self.log)
+    def mode(self, node, check=None, *, optional_tool=False):
+        return self.bus.read_mode(node, check or self.checkpoint, self.log, optional_tool=optional_tool)
 
-    def status(self, node, check=None, verbose=True):
-        return self.bus.read(node, Read.STATUS, check or self.checkpoint, self.log if verbose else None)
+    def status(self, node, check=None, verbose=True, *, optional_tool=False):
+        return self.bus.read(node, Read.STATUS, check or self.checkpoint, self.log if verbose else None,
+                             optional_tool=optional_tool)
 
     def special(self, node, code, check=None):
         self.bus.special(node, code, check or self.checkpoint, self.log)
@@ -241,7 +275,7 @@ class CanWorker(Thread):
         self.owned.difference_update(result.nodes - result.uncertain)
         self.uncertain.difference_update(result.nodes)
         self.uncertain.update(result.uncertain)
-        if self.uncertain:
+        if self.active_uncertain:
             self.report(f"失能未确认 {sorted(self.uncertain)}；请支撑并物理停机")
             return False
         self.force_output_pending = False
@@ -249,7 +283,10 @@ class CanWorker(Thread):
             self.report(f"失能已回读；清发送队列失败：{result.queue_error}")
             self.faulted = True
             return False
-        self.report(f"失能已确认 {sorted(nodes)}")
+        message = f"失能已确认 {sorted(result.nodes - result.uncertain)}"
+        if 7 in self.uncertain:
+            message += "；末端示教器离线，夹钳失能未确认"
+        self.report(message)
         return True
 
     def clear_motor_command(self, node):
@@ -257,8 +294,14 @@ class CanWorker(Thread):
         self.commands[node] = 0.0
 
     def enable(self, nodes):
-        if self.owned or self.uncertain or not self.coherent or not set(nodes) <= self.verified:
+        if self.active_owned or self.active_uncertain or not self.coherent or not set(nodes) <= self.verified:
             raise ZlgError("请先完成目标轴失能确认和模式核对")
+        if 7 in nodes:
+            fb = self.status(7, optional_tool=True)
+            if fb is None:
+                nodes = tuple(n for n in nodes if n != 7)
+            elif fb.status != 0:
+                raise ZlgError(f"ID 7 回读 {fb.status_text}，使能前须确认失能")
         # 单电机调参后，先核对全部目标的模式和量程，再给第一台发使能。
         for node in nodes:
             mode = self.bus.motors[node].mode
@@ -277,10 +320,10 @@ class CanWorker(Thread):
             if node in JOINTS and self.bus.motors[node].mode == 2:
                 # 调参结束后电机留在 PV，再次使能时从当前实测位置持位。
                 self.set_positions({node: fb.position})
-        self.report(f"使能已回读 {sorted(self.owned)}")
+        self.report(f"使能已回读 {sorted(self.active_owned)}")
 
     def switch_mode(self, value, nodes=JOINTS):
-        if self.owned or self.uncertain or not set(nodes) <= self.verified:
+        if self.active_owned or self.active_uncertain or not set(nodes) <= self.verified:
             raise ZlgError("切换模式前请先确认所选节点均已失能")
         for node in nodes:
             self.require_off(node)
@@ -292,17 +335,25 @@ class CanWorker(Thread):
         self.invalidate_sample()
         # 寄存器写入与回读是额外批次；分频发送的夹钳只在到期的控制轮中加入。
         continuing = {n: target for n, target in self.targets.items()
-                      if self.streaming and n not in nodes and (n != 7 or self.bus.tool_update_cycles == 1)}
+                      if self.streaming and n in JOINTS and n not in nodes}
         self.coherent = False
         self.bus.request("modes", (value, tuple(nodes), continuing), self.log)
         self.coherent = True
 
     def start_cycles(self):
-        if not self.owned or self.uncertain or not self.coherent:
+        owned = self.active_owned
+        if not owned or self.active_uncertain or not self.coherent:
             raise ZlgError("周期发送需要已确认使能的目标轴")
         self.invalidate_sample()
-        for node in sorted(self.owned):
-            fb = self.status(node)
+        if 7 not in owned:
+            self.targets.pop(7, None)
+        for node in READ_ORDER:
+            if node not in owned:
+                continue
+            fb = self.status(node, optional_tool=node == 7)
+            if fb is None:
+                self.targets.pop(node, None)
+                continue
             if fb.status != 1:
                 raise ZlgError(f"ID {node} 状态为 {fb.status_text}")
             if node not in self.targets:
@@ -496,7 +547,7 @@ class CanWorker(Thread):
     def local_control(self, action, args):
         ctl = self.controller
         motors = self.bus.motors
-        if self.uncertain or self.faulted or not self.coherent:
+        if self.active_uncertain or self.faulted or not self.coherent:
             raise ZlgError("当前通道状态禁止本地控制")
         if action in ("lock", "unlock"):
             node, = args
@@ -635,7 +686,7 @@ class CanWorker(Thread):
 
     def start_remote(self, action, link):
         frame = link.fresh()
-        if (not frame or not self.streaming or self.uncertain or self.faulted or not self.coherent
+        if (not frame or not self.streaming or self.active_uncertain or self.faulted or not self.coherent
                 or not set(JOINTS) <= self.owned):
             self.report("遥操作需要新鲜从端状态及已使能六轴的周期反馈")
             return
@@ -661,7 +712,7 @@ class CanWorker(Thread):
             self.remote_frame = frame
 
     def set_zero(self, node):
-        if (self.streaming or self.tracking or self.faulted or self.uncertain or not self.coherent
+        if (self.streaming or self.tracking or self.faulted or self.active_uncertain or not self.coherent
                 or node not in JOINTS or node not in (self.owned | self.verified)):
             self.report("请停止周期收发，并选择已读取状态的关节设零")
             return
@@ -714,7 +765,8 @@ class CanWorker(Thread):
             raise ZlgError("控制操作需要已启动且可发送的通道")
         if action in ("disable", "disable_all"):
             if action == "disable_all":
-                nodes = self.managed_nodes
+                # 已使能后才移走的示教器仍须尝试失能，回读失败单独保留。
+                nodes = set(self.active_nodes) | (self.owned - self.uncertain)
             self.disable(set(nodes))
             return
         if action == "stop":
@@ -739,8 +791,8 @@ class CanWorker(Thread):
         if action in ("lock", "unlock", "gravity_on", "gravity_off", "home"):
             self.local_control(action, nodes)
             return
-        if action in ("mit", "pv") and self.owned:
-            if self.faulted or self.uncertain or not self.coherent or not set(JOINTS) <= self.owned:
+        if action in ("mit", "pv") and self.active_owned:
+            if self.faulted or self.active_uncertain or not self.coherent or not set(JOINTS) <= self.owned:
                 raise ZlgError("当前状态禁止整臂换模")
             value = 1 if action == "mit" else 2
             self.change_running_mode(tuple(n for n in JOINTS if self.bus.motors[n].mode != value), value)
@@ -750,9 +802,9 @@ class CanWorker(Thread):
             node, = nodes
             self.set_zero(node)
             return
-        if self.owned and action != "start":
+        if self.active_owned and action != "start":
             raise ZlgError("操作前请先失能")
-        if self.faulted or self.uncertain or self.streaming:
+        if self.faulted or self.active_uncertain or self.streaming:
             raise ZlgError("当前通道状态禁止此操作")
         if action == "pose_off":
             self.report("连续姿态读取已停止")
@@ -764,7 +816,7 @@ class CanWorker(Thread):
                 raise ZlgError("请先读取 J1 模式")
             self.sample_pose()
             self.tracking = True
-            self.report("正在连续读取七节点失能姿态")
+            self.report(f"正在连续读取节点 {list(self.active_nodes)} 的失能姿态")
         elif action == "first":
             self.first_read = False
             self.mode(1)
@@ -773,20 +825,24 @@ class CanWorker(Thread):
         elif action == "read":
             self.verified.clear()
             self.first_read = False
-            self.mode(1)
-            self.first_read = True
             missing = []
             differences = []
             enabled = set()
-            for node in self.managed_nodes:
+            scan_nodes = READ_ORDER if 7 in self.managed_nodes else JOINTS
+            for node in scan_nodes:
                 try:
-                    if node != 1:
-                        self.mode(node)
+                    if self.mode(node, optional_tool=node == 7) is None:
+                        self.log("末端示教器未连接，遥操作夹钳发送闭合指令")
+                        continue
+                    if node == 1:
+                        self.first_read = True
                     self.bus.read_limits(node, self.checkpoint)
                     differences.extend(self.bus.motors[node].limit_mismatches())
                     status = self.status(node).status
                     if status == 0:
                         self.verified.add(node)
+                        self.owned.discard(node)
+                        self.uncertain.discard(node)
                     elif status == 1:
                         enabled.add(node)
                 except (ZlgError, OSError) as error:
@@ -797,19 +853,20 @@ class CanWorker(Thread):
                 self.log(message)
                 if self.limits_warning is not None:
                     self.limits_warning(message)
-            if enabled == set(self.managed_nodes):
-                unsupported = [n for n in self.managed_nodes if self.bus.motors[n].mode not in (1, 2)
+            name = self.managed_name if 7 in self.active_nodes else "六轴"
+            if enabled == set(self.active_nodes) and not self.active_uncertain:
+                unsupported = [n for n in self.active_nodes if self.bus.motors[n].mode not in (1, 2)
                                and not (n == 7 and self.bus.motors[n].mode == 4)]
                 if unsupported:
                     self.report(f"节点 {unsupported} 的当前模式不支持周期发送")
                 else:
                     self.bus.request("adopt", (enabled,))
                     self.owned.update(enabled)
-                    self.report(f"{self.managed_name}均已使能，可直接开始发送")
+                    self.report(f"{name}均已使能，可直接开始发送")
             else:
-                self.report(f"{self.managed_name}已读取" if not missing else f"待读取节点：{', '.join(missing)}")
+                self.report(f"{name}已读取" if not missing else f"待读取节点：{', '.join(missing)}")
         elif action == "enable":
-            self.enable(nodes)
+            self.enable(nodes or self.active_nodes)
         elif action in ("mit", "pv"):
             self.switch_mode(1 if action == "mit" else 2)
         elif action in ("tool_mit", "tool_pvt"):
@@ -817,18 +874,24 @@ class CanWorker(Thread):
         elif action == "start":
             self.start_cycles()
         elif action == "clear":
-            for node in nodes:
-                self.mode(node)
+            cleared = []
+            for node in nodes or self.active_nodes:
+                if self.mode(node, optional_tool=node == 7) is None:
+                    continue
                 if self.status(node).status == 1:
                     raise ZlgError(f"ID {node} 清错前须失能")
                 self.special(node, 0xFB)
                 fb = self.require_off(node)
                 self.log(f"ID {node} 清错后回读 {fb.status_text}，位置 {fb.position:.4f} rad")
-            self.report(f"清错已应答 {list(nodes)}")
+                cleared.append(node)
+            self.report(f"清错已应答 {cleared}")
 
     def sample_pose(self):
-        for node in ALL:
-            fb = self.status(node, verbose=False)
+        self.bus.request("pose", (self.active_nodes,))
+        for node in self.active_nodes:
+            fb = self.bus.motors[node].feedback
+            if node == 7 and fb is None:
+                continue
             if fb.status != 0:
                 raise ZlgError(f"ID {node} 回读 {fb.status_text}，结束姿态读取")
         self.next_monitor = monotonic() + self.pose_period

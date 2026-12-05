@@ -1,4 +1,4 @@
-"""主从 UDP v2 的大端线格式与反馈校验。"""
+"""主从 UDP v3 的大端线格式与反馈校验。"""
 
 from math import isfinite, isinf
 from struct import Struct
@@ -8,12 +8,12 @@ from zlib import crc32
 
 HEADER = bytes.fromhex("55 AA 55 AA")
 FOOTER = b"\r\n\r\n"
-VERSION = 2
+VERSION = 3
 BUSINESS, NETWORK_ONLY = 0, 1
 MASTER = Struct(">6dB3d6d")
-SLAVE = Struct(">6dB3d6d6dB6d")
+SLAVE = Struct(">6dB3d6d6dB6d6d")
 MASTER_EXT = Struct(">BB3Q")
-SLAVE_EXT = Struct(">BB13Q")
+SLAVE_EXT = Struct(">BB14Q")
 SLAVE_FRAME_SIZE = 12 + SLAVE.size + SLAVE_EXT.size
 
 
@@ -31,6 +31,7 @@ class FeedbackTiming(NamedTuple):
     t_qdq_us: int
     t_tau_us: int
     t_ddq_us: int
+    t_tau_measured_us: int
 
 
 def master_payload(q, dq, grip):
@@ -60,7 +61,9 @@ def decode_slave(data, kind):
             or (any(fields[7:10]) and not all(fields[7:10]))):
         raise ValueError("回显或采用事件字段不一致")
     values = SLAVE.unpack_from(body)
-    q, grip, dq, torque, ddq = values[:6], values[7:10], values[10:16], values[16:22], values[23:29]
-    if not all(map(isfinite, (*q, *dq))) or any(map(isinf, (*grip, *torque, *ddq))):
+    q, grip = values[:6], values[7:10]
+    dq, torque = values[10:16], values[16:22]
+    ddq, measured_torque = values[23:29], values[29:35]
+    if not all(map(isfinite, (*q, *dq))) or any(map(isinf, (*grip, *torque, *ddq, *measured_torque))):
         raise ValueError("业务字段含无效数值")
-    return (q, values[6], grip, dq, torque, values[22], ddq), timing
+    return (q, values[6], grip, dq, torque, values[22], ddq, measured_torque), timing

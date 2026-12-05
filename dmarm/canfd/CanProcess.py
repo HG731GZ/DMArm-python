@@ -27,7 +27,7 @@ class CanProcessLost(RuntimeError):
 
 
 # 一份快照同时携带指令序号、真实整轮计数、收发计数以及七个节点的模式和反馈。
-HEADER = Struct("<QQdQQQ?")
+HEADER = Struct("<QQdQQQ??")
 MOTOR = Struct("<B?4d3B3H2dQd")
 IMAGE_SIZE = HEADER.size + 7 * MOTOR.size
 # 标定采样保留实际 CAN 轮号、节点、单调接收时刻及该节点的原始反馈帧。
@@ -82,7 +82,8 @@ class CanSession:
 
     def image(self):
         bus = self.bus
-        parts = [HEADER.pack(self.sequence, self.cycles, self.hz, bus.tx, bus.rx, bus.failed, bus.started)]
+        parts = [HEADER.pack(self.sequence, self.cycles, self.hz, bus.tx, bus.rx, bus.failed,
+                             bus.started, bus.tool_present)]
         for motor in bus.motors.values():
             fb = motor.feedback
             parts.append(MOTOR.pack(motor.mode or 0, fb is not None, motor.feedback_at,
@@ -120,6 +121,8 @@ class CanSession:
         if tuple(n for n, _, _ in command.targets) != self.nodes:
             raise ZlgError("周期指令未覆盖启动时确认的整批节点")
         for node, mode, (can_id, _) in command.targets:
+            if node == 7 and self.joint_expected and not self.bus.tool_present:
+                continue
             motor = self.bus.motors[node]
             if motor.mode != mode or motor.command_id != can_id:
                 raise ZlgError(f"ID {node} 指令与已回读模式不符")
@@ -134,11 +137,20 @@ class CanSession:
 
     def exchange_cycle(self):
         self.check_cycle("开始本轮收发前")
-        with_tool = 7 in self.expected and (not self.joint_frames or (self.rounds + 1) % self.tool_interval == 0)
+        tool_due = self.bus.tool_present and (self.rounds + 1) % self.tool_interval == 0
+        with_tool = 7 in self.expected and (not self.joint_frames or tool_due)
         frames = self.all_frames if with_tool else self.joint_frames
-        expected = self.expected if with_tool else self.joint_expected
         sent = perf_counter()
-        replies = self.bus.exchange(frames, expected, self.check_cycle, queued=self.queued)
+        if self.joint_expected and 7 in self.expected:
+            expected = self.joint_expected
+            replies = self.bus.exchange_joint_feedback(frames, expected, self.check_cycle,
+                                                       tool_requested=with_tool, queued=self.queued)
+            tool_fb = self.bus.motors[7].feedback
+            if self.bus.tool_present and tool_fb is not None and tool_fb.status != 1:
+                raise ZlgError(f"ID 7 反馈退出使能：{tool_fb.status_text}")
+        else:
+            expected = self.expected
+            replies = self.bus.exchange(frames, expected, self.check_cycle, queued=self.queued)
         finished = perf_counter()
         try:
             self.check_cycle("本轮回包已收齐")
@@ -160,7 +172,7 @@ class CanSession:
             self.hz = (self.cycles - self.rate_cycles) / elapsed
             self.rate_start, self.rate_cycles = finished, self.cycles
         self.next_send = finished + self.delay
-        return with_tool
+        return with_tool and (7, Read.STATUS) in replies
 
     def disarm(self, nodes, coherent, log):
         result = self.bus.disable_nodes(nodes, coherent, log)
@@ -248,9 +260,14 @@ class CanSession:
                 self.owned.difference_update(self.nodes)
         elif op == "receive":
             bus.receive(log=logs.append)
+        elif op == "pose":
+            bus.read_pose(args[0], self.check_epoch)
         elif op == "read":
-            node, kind, verbose = args
-            return bus.read(node, kind, self.check_epoch, logs.append if verbose else None)
+            node, kind, verbose, optional_tool = args
+            value = bus.read(node, kind, self.check_epoch, logs.append if verbose else None, optional_tool=optional_tool)
+            if node == 7 and kind is Read.STATUS and value is not None and value.status == 0:
+                self.owned.discard(node)
+            return value
         elif op == "limits":
             return bus.read_limits(args[0], self.check_epoch)
         elif op == "exchange":
@@ -383,6 +400,7 @@ class CanProcessBus:
         self.generation = self.sequence = self.applied = 0
         self.submitted = self.confirmed = None
         self.started = False
+        self.tool_present = device.tool_present
         self.process = None
         self.cycles = self.tx = self.rx = self.failed = 0
         self.hz = 0.0
@@ -391,7 +409,8 @@ class CanProcessBus:
         self.epoch.value += 1
 
     def apply(self, image):
-        seq, self.cycles, self.hz, self.tx, self.rx, self.failed, self.started = HEADER.unpack_from(image)
+        (seq, self.cycles, self.hz, self.tx, self.rx, self.failed,
+         self.started, self.tool_present) = HEADER.unpack_from(image)
         for motor, record in zip(self.motors.values(), motor_records(image)):
             motor.mode, motor.feedback, motor.feedback_at = record
         return seq
@@ -401,12 +420,12 @@ class CanProcessBus:
         image = self.latest.read()
         if image is None:
             return None
-        seq, cycles, hz, tx, rx, failed, _ = HEADER.unpack_from(image)
+        seq, cycles, hz, tx, rx, failed, _, tool_present = HEADER.unpack_from(image)
         if cycles <= after_cycle:
             return None
         for command in (self.submitted, self.confirmed):
             if command is not None and command.sequence == seq and perf_counter() < command.expires_at:
-                return command, cycles, hz, tx, rx, failed, tuple(motor_records(image))
+                return command, cycles, hz, tx, rx, failed, tool_present, tuple(motor_records(image))
         return None
 
     def refresh_latest(self):
@@ -488,9 +507,9 @@ class CanProcessBus:
             if self.process is not None:
                 self.finish()
 
-    def read(self, node, kind, checkpoint, log=None):
+    def read(self, node, kind, checkpoint, log=None, *, optional_tool=False):
         checkpoint()
-        return self.request("read", (node, kind, log is not None), log)
+        return self.request("read", (node, kind, log is not None, optional_tool), log)
 
     def exchange(self, frames, expected, checkpoint, log=None):
         checkpoint()
@@ -503,8 +522,10 @@ class CanProcessBus:
         self.motors[node].set_limits(*limits)
         return limits
 
-    def read_mode(self, node, checkpoint, log=None):
-        mode = self.read(node, Read.MODE, checkpoint, log)
+    def read_mode(self, node, checkpoint, log=None, *, optional_tool=False):
+        mode = self.read(node, Read.MODE, checkpoint, log, optional_tool=optional_tool)
+        if optional_tool and mode is None:
+            return None
         if mode not in MODE_NAMES:
             raise ZlgError(f"ID {node} 模式寄存器值 {mode} 未识别")
         return mode

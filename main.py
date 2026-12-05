@@ -122,9 +122,9 @@ class MainWindow(QtWidgets.QMainWindow):
         ui.openButton.clicked.connect(self.toggle_device)
         ui.readAllButton.clicked.connect(lambda: self.command("read"))
         ui.trackPose.clicked.connect(lambda on: self.command("pose_on" if on else "pose_off"))
-        ui.enableButton.clicked.connect(lambda: self.command("enable", ALL))
-        ui.disableButton.clicked.connect(lambda: self.command("disable_all", ALL))
-        ui.clearButton.clicked.connect(lambda: self.command("clear", ALL))
+        ui.enableButton.clicked.connect(lambda: self.command("enable"))
+        ui.disableButton.clicked.connect(lambda: self.command("disable_all"))
+        ui.clearButton.clicked.connect(lambda: self.command("clear"))
         ui.sendButton.clicked.connect(self.toggle_sending)
         ui.mitButton.clicked.connect(lambda: self.command("mit"))
         ui.pvButton.clicked.connect(lambda: self.command("pv"))
@@ -404,12 +404,12 @@ class MainWindow(QtWidgets.QMainWindow):
         ui.openButton.setEnabled(not alive or (state.opened and worker.can_close()))
         ui.listenOnly.setEnabled(not alive)
         ui.readAllButton.setEnabled(idle)
-        ui.enableButton.setEnabled(idle and state.coherent and state.verified == set(ALL))
+        ui.enableButton.setEnabled(idle and state.coherent and state.verified == state.active_nodes)
         ui.clearButton.setEnabled(idle)
         ui.disableButton.setEnabled(control)
         ui.sendButton.setText("停止发送" if state.streaming else "开始发送")
-        ui.sendButton.setEnabled((control and state.streaming) or (ready and state.owned == set(ALL)))
-        powered = ready and state.coherent and state.owned == set(ALL)
+        ui.sendButton.setEnabled((control and state.streaming) or (ready and state.owned == state.active_nodes))
+        powered = ready and state.coherent and state.owned == state.active_nodes
         for btn in (ui.mitButton, ui.pvButton):
             btn.setEnabled((idle and set(JOINTS) <= state.verified) or powered)
         can_zero = ready and state.coherent and state.first_read and not (state.streaming or state.tracking)
@@ -440,6 +440,8 @@ class MainWindow(QtWidgets.QMainWindow):
             ui.deviceStatus.setText("失能未确认")
         elif state.faulted:
             ui.deviceStatus.setText("设备通信异常")
+        elif state.opened and 7 not in state.active_nodes:
+            ui.deviceStatus.setText("已连接 · 末端示教器未连接")
         elif state.opened:
             ui.deviceStatus.setText("已连接 · 只听" if worker.listen_only else "已连接")
         else:

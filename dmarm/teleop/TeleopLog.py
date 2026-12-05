@@ -26,7 +26,7 @@ SLAVE_COLUMNS = (
     "slave_received_unix_s", "slave_generation", "slave_mode",
     "slave_gripper_open", "slave_gripper_current_raw", "slave_gripper_position_raw",
     *joint_columns("slave", "q_rad"), *joint_columns("slave", "dq_rad_s"), *joint_columns("slave", "torque_nm"),
-    "slave_teleop_state", *joint_columns("slave", "ddq_rad_s2"),
+    "slave_teleop_state", *joint_columns("slave", "ddq_rad_s2"), *joint_columns("slave", "measured_torque_nm"),
 )
 MASTER_COLUMNS = (
     "master_can_cycle", "master_feedback_max_age_ms", "master_force_feedback_on",
@@ -108,14 +108,11 @@ class TeleopSample(NamedTuple):
         frame = self.slave
         row = [self.wall_time, self.sampled_at - started_at, *self.master_values()]
         if frame is None:
-            row.extend((None,) * len(SLAVE_COLUMNS))
+            row.extend((None,) * (len(SLAVE_COLUMNS) + len(TIMING_COLUMNS)))
         else:
             row.extend((frame.wall_time, frame.generation, frame.mode, *frame.grip, *frame.q, *frame.dq,
-                        *frame.torque, frame.teleop_state, *frame.ddq))
-        if frame is None or frame.timing is None:
-            row.extend((None,) * len(TIMING_COLUMNS))
-        else:
-            row.extend((*frame.timing, frame.t4_us))
+                        *frame.torque, frame.teleop_state, *frame.ddq, *frame.measured_torque,
+                        *frame.timing, frame.t4_us))
         return ["NULL" if value is None else value for value in row]
 
 

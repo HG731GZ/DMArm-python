@@ -36,7 +36,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
       <layout class="QHBoxLayout" name="deviceGroupLayout">
        <item>
         <widget class="QPushButton" name="openButton">
-         <property name="toolTip"><string>打开后回读六轴和夹钳的量程，与预设或校准记录不符时弹窗提示。只听模式仅接收报文。关闭前请先停止周期发送。</string></property>
+         <property name="toolTip"><string>打开后读取六轴，并检测末端示教器。已连接电机的量程与预设或校准记录不符时弹窗提示。只听模式仅接收报文。关闭前请先停止周期发送。</string></property>
          <property name="text">
           <string>打开设备</string>
          </property>
@@ -51,7 +51,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
        <item>
         <widget class="QPushButton" name="readAllButton">
          <property name="text"><string>刷新状态</string></property>
-         <property name="toolTip"><string>逐台读取模式、量程和状态，并核对预设及校准记录。</string></property>
+         <property name="toolTip"><string>重新检测末端示教器，读取六轴和已连接示教器的模式、量程及状态。</string></property>
          <property name="enabled"><bool>false</bool></property>
         </widget>
        </item>
@@ -1180,6 +1180,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
        <item>
         <widget class="QCheckBox" name="publishMaster">
          <property name="text"><string>发布主端命令</string></property>
+         <property name="toolTip"><string>发布六轴姿态。末端示教器有新鲜反馈时按实测位置发送夹钳开度，缺少反馈时每帧发送完全闭合。</string></property>
          <property name="enabled"><bool>false</bool></property>
         </widget>
        </item>
