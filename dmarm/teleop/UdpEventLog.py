@@ -63,8 +63,8 @@ class NetworkStats:
         self.received.add((f.slave_session, f.fb_seq))
         if e.status == "new" and kind == BUSINESS:
             self.business.append(e.at_us)
-            if f.t_tau_us:
-                self.torque_age.append(f.t3_us - f.t_tau_us)
+            if f.t_tau_measured_us:
+                self.torque_age.append(f.t3_us - f.t_tau_measured_us)
         if f.echo_cmd_seq:
             # 两个线程入队的先后不保证等于收发的先后，收齐实际 TX 后再匹配。
             key = f.echo_master_session, f.echo_cmd_seq, f.echo_t1_us
@@ -93,7 +93,7 @@ class NetworkStats:
                     rx_old_session=self.status["old_session"], echo_covered_commands=len(rtt),
                     echo_rtt_us=distribution(rtt), round_trip_minus_dwell_us=distribution(transport),
                     feedback_interval_us=distribution(gaps), intervals_over_50ms=sum(g > 50_000 for g in gaps),
-                    torque_sample_age_us=distribution(self.torque_age), business_age_at_tx_us=distribution(ages),
+                    measured_torque_sample_age_us=distribution(self.torque_age), business_age_at_tx_us=distribution(ages),
                     last_business_age_us=end - self.business[-1] if self.business else None)
 
 

@@ -26,7 +26,7 @@ COARSE_DELAY_MS = 25  # 滞后粗搜间距，局部细搜间距为 1 ms
 
 JOINT_COLUMNS = [f"{side}_j{axis}_{field}" for side, field in
                  (("master", "q_rad"), ("slave", "q_rad"), ("slave", "dq_rad_s")) for axis in range(1, 7)]
-SAMPLE_COLUMNS = ["elapsed_s", "time_unix_s", "slave_received_unix_s", "t4_us", "t_qdq_us", *JOINT_COLUMNS]
+SAMPLE_COLUMNS = ["elapsed_s", "time_unix_s", "slave_received_unix_s", "t4_us", "t_state_us", *JOINT_COLUMNS]
 
 
 @dataclass
@@ -40,7 +40,7 @@ class Segment:
 
 
 def following_session(row):
-    if row["master_udp_mode"] == "1" and row["slave_teleop_state"] in ("1", "2"):
+    if row["master_udp_mode"] == "1" and row["slave_teleop_state"] in ("1", "2") and row["t_state_us"] != "0":
         return row["slave_generation"], row["slave_teleop_state"], row["echo_master_session"]
     return None
 
@@ -195,7 +195,7 @@ def calibrate(path, config):
     segments = read_segments(path, previous.step_s)
     runs = velocity_runs(segments)
     if not runs:
-        raise ValueError("缺少连续的从端位置速度采样时刻 t_qdq_us")
+        raise ValueError("缺少连续的从端位置速度采样时刻 t_state_us")
     print(f"有效跟随段 {len(segments)}，用于回放的独立回包 {sum(len(s.received) for s in segments)}")
     print("轴   限速(rad/s)  正加速  负加速  制动(rad/s²)  滞后(ms)  原/新位置RMSE(°)", flush=True)
     fits = []

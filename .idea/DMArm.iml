@@ -5,6 +5,7 @@
       <excludeFolder url="file://$MODULE_DIR$/JointTorqueIdentification/checkpoints" />
       <excludeFolder url="file://$MODULE_DIR$/JointTorqueIdentification/results" />
       <excludeFolder url="file://$MODULE_DIR$/JointTorqueIdentification/slavedata" />
+      <excludeFolder url="file://$MODULE_DIR$/JointTorqueIdentification/traindata" />
       <excludeFolder url="file://$MODULE_DIR$/MotorParamSet/log" />
       <excludeFolder url="file://$MODULE_DIR$/logs" />
     </content>

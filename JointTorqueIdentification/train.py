@@ -1,9 +1,8 @@
-"""使用从端无负载轨迹训练六轴理论力矩模型，在 PyCharm 的 dmarm-torque 环境可直接运行。"""
+"""使用从端无负载轨迹训练六轴扣重力残差模型，在 dmarm-torque 环境可直接运行。"""
 
 import argparse
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 
 import torch
 from torch.nn import functional as F
@@ -12,12 +11,13 @@ from torch.utils.data import DataLoader
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from JointTorqueIdentification import AXES
+from JointTorqueIdentification import AXES, atomic_output
 from JointTorqueIdentification.data import read_run, window_dataset
-from JointTorqueIdentification.model import FreeSpaceTorqueNet
+from JointTorqueIdentification.gravity import GRAVITY_PARAMETERS
+from JointTorqueIdentification.model import TRAINING_TARGET, FreeSpaceTorqueNet
 
 
-DATA_DIR = Path.home() / "Desktop" / "从端轨迹执行日志"
+DATA_DIR = Path(__file__).resolve().parent / "traindata" / "空载"
 CHECKPOINT_DIR = Path(__file__).resolve().parent / "checkpoints"
 VALIDATION_RUNS = ("J4", "多关节6")  # 各留出一轮单轴、六轴联合运动
 RATE_HZ = 100  # 数据窗口和推理入口的帧率，Hz
@@ -33,7 +33,8 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="包含各轨迹轮次的日志目录")
     parser.add_argument("--val-runs", nargs="+", default=VALIDATION_RUNS, help="整轮留出的验证目录名")
-    parser.add_argument("--rate-hz", type=int, choices=(50, 100), default=RATE_HZ, help="窗口采样频率，Hz")
+    parser.add_argument("--rate-hz", type=int, choices=(50, 100, 200), default=RATE_HZ,
+                        help="50/100 Hz 使用生效目标，200 Hz 使用源位置和原始源速度")
     parser.add_argument("--history-ms", type=int, default=HISTORY_MS, help="首末帧时间跨度，ms")
     parser.add_argument("--epochs", type=int, default=EPOCHS, help="完整训练轮数")
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE, help="每批窗口数")
@@ -70,7 +71,7 @@ def load_split(root, validation_names, rate_hz, window_size):
 
 @torch.inference_mode()
 def validate(model, loader, device):
-    """以逐轴 N·m 计算留出误差，并与直接使用补偿力矩作外力矩的零基线对照。"""
+    """按轴计算无负载电机力矩的 MAE，并与仅做重力预测的结果对照。"""
     model.eval()
     error_sum = torch.zeros(AXES, device=device)
     baseline_sum = torch.zeros_like(error_sum)
@@ -83,11 +84,8 @@ def validate(model, loader, device):
 
 
 def save_checkpoint(path, contents):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=path.parent) as staging:
-        pending = Path(staging) / path.name
-        torch.save(contents, pending)
-        pending.replace(path)
+    with atomic_output(path, "xb") as stream:
+        torch.save(contents, stream)
 
 
 def format_axes(values):
@@ -110,7 +108,9 @@ def main():
     model.fit_scaling(training)
     model.to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
-    stem = "smoke" if args.max_steps is not None else "free_space"
+    stem = "gravity_residual_smoke" if args.max_steps is not None else "gravity_residual"
+    if args.rate_hz == 200:
+        stem += "_source"
     output = args.output or CHECKPOINT_DIR / f"{stem}_{args.rate_hz}hz.pt"
     best_score = float("inf")
     step = 0
@@ -120,9 +120,9 @@ def main():
         count = 0
         for window in batches:
             window = window.to(device)
-            measured = window[:, -1, -AXES:]
-            residual = (model(window) - measured) / model.scale[-AXES:]
-            loss = F.smooth_l1_loss(residual, torch.zeros_like(residual))
+            target_residual = window[:, -1, -AXES:]
+            normalized_error = (model(window) - target_residual) / model.scale[-AXES:]
+            loss = F.smooth_l1_loss(normalized_error, torch.zeros_like(normalized_error))
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
@@ -137,12 +137,14 @@ def main():
         print(f"第 {epoch} 轮，累计 {step} 步，本轮 {count} 窗，训练 SmoothL1 {loss_sum.item() / count:.5f}")
         print(f"验证 MAE（J1～J6，N·m）  {format_axes(mae)}")
         if epoch == 1:
-            print(f"零基线 MAE（J1～J6，N·m）  {format_axes(baseline)}")
+            print(f"仅重力模型 MAE（J1～J6，N·m）  {format_axes(baseline)}")
         if score < best_score:
             best_score = score
             save_checkpoint(output, {
                 "model": model.state_dict(), "hidden_size": HIDDEN_SIZE,
+                "training_target": TRAINING_TARGET, "gravity_parameters": GRAVITY_PARAMETERS,
                 "rate_hz": args.rate_hz, "window_size": window_size,
+                "reference_fields": ("q_source", "qd_source_raw") if args.rate_hz == 200 else ("q_ref", "qd_ref"),
                 "training_runs": training_names, "validation_runs": sorted(args.val_runs),
                 "steps": step, "epoch": epoch, "validation_mae_nm": mae.tolist(),
             })

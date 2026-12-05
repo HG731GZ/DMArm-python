@@ -235,7 +235,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def refresh_pose_display(self):
         link = self.udp
-        frame = link.fresh() if link else None
+        frame = link.fresh_feedback() if link else None
         if frame is not self.displayed_frame:
             self.show_slave_frame(frame)
             self.displayed_frame = frame
@@ -486,15 +486,15 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def show_slave_frame(self, frame):
         """用同一帧刷新从端姿态、实际速度、关节力矩及实际加速度，断流时清除。"""
-        model = self.arm_model.pose(frame.q, frame.dq, self.display_data) if frame else None
+        model = self.arm_model.pose(frame.q, frame.dq, self.display_data) if frame and frame.has_motion else None
         self.ui.armView.slave = model
         table = self.ui.anglesTable
         for i in range(6):
             angle = speed = torque = acceleration = "—"
             if frame:
-                angle = f"{degrees(model.Angle[i]):.2f}"
-                speed = f"{frame.dq[i]:.3f}"
-                torque = "无效" if isnan(frame.torque[i]) else f"{frame.torque[i]:.3f}"
+                angle = f"{degrees(model.Angle[i]):.2f}" if model else "无效"
+                speed = "无效" if isnan(frame.dq[i]) else f"{frame.dq[i]:.3f}"
+                torque = "无效" if isnan(frame.command_torque[i]) else f"{frame.command_torque[i]:.3f}"
                 acceleration = "无效" if isnan(frame.ddq[i]) else f"{frame.ddq[i]:.3f}"
             table.item(i, 2).setText(angle)
             table.item(i, 6).setText(speed)

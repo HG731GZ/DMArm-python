@@ -822,9 +822,9 @@ class Ui_Form1(object):
 "(rad/s)"))
         item.setToolTip(_translate("Form1", "从端回传的关节实际速度。"))
         item = self.anglesTable.horizontalHeaderItem(7)
-        item.setText(_translate("Form1", "从端力矩\n"
+        item.setText(_translate("Form1", "从端命令力矩\n"
 "(N·m)"))
-        item.setToolTip(_translate("Form1", "阻抗控制时为限幅后的命令力矩，其他模式为补偿实测力矩；反馈没有独立来源标记。NaN 显示“无效”，仅供观察。"))
+        item.setToolTip(_translate("Form1", "从端阻抗控制页的命令力矩 tau_cmd（N·m）。缺测时显示“无效”。"))
         item = self.anglesTable.horizontalHeaderItem(8)
         item.setText(_translate("Form1", "从端加速度\n"
 "(rad/s²)"))

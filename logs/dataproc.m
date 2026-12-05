@@ -17,7 +17,7 @@ isInteger = endsWith(logNames, {'_session', '_seq', '_us'});
 valueNames = logNames(~isInteger);
 logOpts = setvartype(logOpts, valueNames, 'double');
 logOpts = setvaropts(logOpts, valueNames, 'TreatAsMissing', {'NULL', 'nan', 'NaN'}, 'FillValue', NaN);
-% 会话、序号和微秒时刻（含 v3 实测力矩的 t_tau_measured_us）直接按 uint64 读取。
+% v5 的回显、提交和源目标身份以及四组采样时刻均按 uint64 读取。
 integerNames = logNames(isInteger);
 logOpts = setvartype(logOpts, integerNames, 'uint64');
 logOpts = setvaropts(logOpts, integerNames, 'TreatAsMissing', 'NULL', 'FillValue', uint64(0));
@@ -34,7 +34,8 @@ for logIndex = 1:numel(logNames)
 
     elseif strcmp(logParts{2}, '1')
         % 遇到 J1 时，一次取出同一字段的 J1～J6，按轴号排成六列。
-        % 从端补偿实测力矩导入为 slave_measured_torque_nm，单位 N·m。
+        % 参考与源目标分别导入 q_ref/dq_ref 和 q_source/dq_source 对应的六轴数组。
+        % 三类力矩分别导入 slave_command_torque_nm、slave_measured_torque_nm 和 slave_raw_torque_nm。
         % 原始反馈码按此规则导入为 master_motor_position_code、master_motor_velocity_code 和 master_motor_torque_code。
         logGroup = [logParts{1} '_' logParts{3}];
         logColumns = cell(1, 6);

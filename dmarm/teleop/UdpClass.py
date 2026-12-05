@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+from math import isfinite
 from secrets import randbelow
 import socket
 from threading import Event, Lock, Thread
@@ -24,19 +25,28 @@ class MasterCommand:
 
 @dataclass(frozen=True)
 class SlaveFrame:
-    q: tuple
-    mode: int
-    grip: tuple
-    dq: tuple
-    torque: tuple
+    reference_source: int
     teleop_state: int
+    q: tuple
+    dq: tuple
     ddq: tuple
+    q_ref: tuple
+    dq_ref: tuple
+    q_source: tuple
+    dq_source: tuple
+    command_torque: tuple
     measured_torque: tuple  # 从端补偿实测关节力矩，按 J1～J6 排列，单位 N·m
+    raw_torque: tuple
+    grip: tuple
     received: float
     wall_time: float
     generation: int
     timing: FeedbackTiming
     t4_us: int
+
+    @property
+    def has_motion(self):
+        return bool(self.timing.t_state_us) and all(map(isfinite, self.q)) and all(map(isfinite, self.dq))
 
 
 class FeedbackOrder:
@@ -142,12 +152,17 @@ class UdpClass(Thread):
             if self.log is not None:
                 self.log.record(SocketEvent("rx", t4, source, data, status, feedback=timing))
 
-    def fresh(self):
+    def fresh_feedback(self):
         frame = self.latest
         if (frame and not self.stopping.is_set() and not self.error
                 and monotonic() - frame.received <= self.timeout):
             return frame
         return None
+
+    def fresh(self):
+        """控制与跟随只使用含完整实际位置、速度的新鲜反馈。"""
+        frame = self.fresh_feedback()
+        return frame if frame is not None and frame.has_motion else None
 
     def start_publishing(self):
         with self.send_lock, self.session_lock:

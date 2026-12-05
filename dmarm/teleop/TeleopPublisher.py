@@ -72,7 +72,7 @@ class TeleopPublisher(Thread):
     def set_recording(self, enabled):
         with self.cv:
             if enabled:
-                self.set_mode("manual", self.link.fresh() if self.link else None)
+                self.set_mode("manual", self.link.fresh_feedback() if self.link else None)
             else:
                 self.stop_log()
             self.changed()
@@ -108,7 +108,7 @@ class TeleopPublisher(Thread):
                         return
                     self.set_publishing(False)
                     revision = self.revision
-        frame = link.fresh() if link else None
+        frame = link.fresh_feedback() if link else None
         with self.cv:
             # 停录、切换连接或发布会话后，正在发送的旧采样不能写进新文件。
             if revision != self.revision or self.closing:

@@ -22,11 +22,17 @@ MOTOR_NAMES = (*[f"j{n}" for n in JOINTS], "gripper")
 MOTOR_FIELDS = ("position_rad", "velocity_rad_s", "torque_nm", "status",
                 "position_code", "velocity_code", "torque_code", "position_velocity_rad_s",
                 "position_velocity_weight", "rx_timestamp_us", "vmax_rad_s", "selected_velocity_rad_s")
+SLAVE_JOINT_FIELDS = (
+    ("q", "q_rad"), ("dq", "dq_rad_s"), ("ddq", "ddq_rad_s2"),
+    ("q_ref", "q_ref_rad"), ("dq_ref", "dq_ref_rad_s"),
+    ("q_source", "q_source_rad"), ("dq_source", "dq_source_rad_s"),
+    ("command_torque", "command_torque_nm"), ("measured_torque", "measured_torque_nm"),
+    ("raw_torque", "raw_torque_nm"),
+)
 SLAVE_COLUMNS = (
-    "slave_received_unix_s", "slave_generation", "slave_mode",
+    "slave_received_unix_s", "slave_generation", "slave_reference_source", "slave_teleop_state",
+    *(name for _, field in SLAVE_JOINT_FIELDS for name in joint_columns("slave", field)),
     "slave_gripper_open", "slave_gripper_current_raw", "slave_gripper_position_raw",
-    *joint_columns("slave", "q_rad"), *joint_columns("slave", "dq_rad_s"), *joint_columns("slave", "torque_nm"),
-    "slave_teleop_state", *joint_columns("slave", "ddq_rad_s2"), *joint_columns("slave", "measured_torque_nm"),
 )
 MASTER_COLUMNS = (
     "master_can_cycle", "master_feedback_max_age_ms", "master_force_feedback_on",
@@ -73,7 +79,7 @@ class TeleopSample(NamedTuple):
             return (None,) * len(MASTER_COLUMNS)
         age_ms = (self.sampled_at - state.feedback_at) * 1000 if state.feedback_at else None
         row = [state.cycles, age_ms, int(state.force_feedback), *self.master_motion(state.motors)]
-        velocity_error = state.filtered_velocity_error if self.slave is not None else None
+        velocity_error = state.filtered_velocity_error if self.slave is not None and self.slave.has_motion else None
         row.extend(velocity_error if velocity_error is not None else (None,) * len(JOINTS))
         row.extend(state.local_damping_torque if state.local_damping_torque is not None else (None,) * len(JOINTS))
         prediction = state.prediction
@@ -110,9 +116,10 @@ class TeleopSample(NamedTuple):
         if frame is None:
             row.extend((None,) * (len(SLAVE_COLUMNS) + len(TIMING_COLUMNS)))
         else:
-            row.extend((frame.wall_time, frame.generation, frame.mode, *frame.grip, *frame.q, *frame.dq,
-                        *frame.torque, frame.teleop_state, *frame.ddq, *frame.measured_torque,
-                        *frame.timing, frame.t4_us))
+            row.extend((frame.wall_time, frame.generation, frame.reference_source, frame.teleop_state))
+            for attr, _ in SLAVE_JOINT_FIELDS:
+                row.extend(getattr(frame, attr))
+            row.extend((*frame.grip, *frame.timing, frame.t4_us))
         return ["NULL" if value is None else value for value in row]
 
 

@@ -1,4 +1,23 @@
 """从端六轴无负载力矩辨识。"""
 
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+
+
 AXES = 6
 MOTION_FIELDS = ("q_actual", "qd_actual", "q_ref", "qd_ref")
+
+
+@contextmanager
+def atomic_output(path: Path, mode: str, **options):
+    """在目标目录以普通文件权限写入，成功后才替换上一次完整的权重或预测结果。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    stream = pending.open(mode, **options)
+    try:
+        with stream:
+            yield stream
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)

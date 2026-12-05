@@ -19,7 +19,7 @@ from dmarm.canfd.DMMotor import Feedback
 from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import PredictionConfig
 from dmarm.control.Robot_UR import ArmModel, Robot_UR
-from dmarm.teleop.TeleopLog import CSV_COLUMNS, TIMING_COLUMNS, TeleopSample
+from dmarm.teleop.TeleopLog import CSV_COLUMNS, SLAVE_JOINT_FIELDS, TIMING_COLUMNS, TeleopSample
 from dmarm.teleop.UdpClass import MasterCommand, SlaveFrame
 from dmarm.teleop.UdpProtocol import FeedbackTiming, master_payload
 
@@ -68,7 +68,7 @@ def main():
     t = raw["elapsed_s"]
     groups = {}
     for side, fields in (("master", ("q_rad", "dq_rad_s")),
-                         ("slave", ("q_rad", "dq_rad_s", "torque_nm", "ddq_rad_s2", "measured_torque_nm"))):
+                         ("slave", (field for _, field in SLAVE_JOINT_FIELDS))):
         for field in fields:
             groups[side + "_" + field] = np.column_stack([raw[f"{side}_j{i}_{field}"] for i in range(1, 7)])
     history = deque()
@@ -97,23 +97,29 @@ def main():
                 history.popleft()
             wall = raw["slave_received_unix_s"][k]
             frame_key = (src["slave_session"], src["fb_seq"])
-            if frame_key != previous_key:
+            if src["fb_seq"] == "NULL":
+                frame = previous_key = None
+            elif frame_key != previous_key:
                 timing = FeedbackTiming(*(int(src[name]) for name in FeedbackTiming._fields))
                 received = float(now - (raw["time_unix_s"][k] - wall))
-                frame = SlaveFrame(tuple(groups["slave_q_rad"][k]), int(raw["slave_mode"][k]),
-                                   tuple(raw[f"slave_gripper_{field}"][k] for field in ("open", "current_raw", "position_raw")),
-                                   tuple(groups["slave_dq_rad_s"][k]), tuple(groups["slave_torque_nm"][k]),
-                                   int(raw["slave_teleop_state"][k]), tuple(groups["slave_ddq_rad_s2"][k]),
-                                   tuple(groups["slave_measured_torque_nm"][k]), received, float(wall),
-                                   int(raw["slave_generation"][k]), timing, int(src["t4_us"]))
+                frame = SlaveFrame(
+                    reference_source=int(src["slave_reference_source"]), teleop_state=int(src["slave_teleop_state"]),
+                    **{attr: tuple(groups["slave_" + field][k]) for attr, field in SLAVE_JOINT_FIELDS},
+                    grip=tuple(raw[f"slave_gripper_{field}"][k] for field in ("open", "current_raw", "position_raw")),
+                    received=received, wall_time=float(wall), generation=int(src["slave_generation"]),
+                    timing=timing, t4_us=int(src["t4_us"]))
                 previous_key = frame_key
             feedback = tuple(read_motor_feedback(src, f"j{i}") for i in range(1, 7))
             begin = perf_counter()
-            ctl.update_velocity_error(feedback, frame.dq, float(now), settings.FORCE_FEEDBACK_MAX_AGE_S)
-            if args.prediction and frame.received >= history[0].sent_at:
+            has_motion = frame is not None and frame.has_motion
+            if has_motion:
+                ctl.update_velocity_error(feedback, frame.dq, float(now), settings.FORCE_FEEDBACK_MAX_AGE_S)
+            else:
+                ctl.reset_velocity_filter()
+            if has_motion and args.prediction and frame.received >= history[0].sent_at:
                 ctl.update_prediction(feedback, frame, tuple(history), float(now), settings.FORCE_FEEDBACK_MAX_AGE_S)
                 ready_rows += 1
-            if not args.prediction or ctl.prediction_observation is not None:
+            if has_motion and (not args.prediction or ctl.prediction_observation is not None):
                 torque[k] = ctl.impedance_torque(feedback, frame.q) * Robot_UR.ratio
                 error = Robot_UR.wrap(np.asarray(frame.q) - Robot_UR.motor2dh([fb.position for fb in feedback]))
                 original[k] = np.clip(ctl.force_stiffness * error + ctl.local_damping_torque,
@@ -127,8 +133,8 @@ def main():
                 cycles=int(raw["master_can_cycle"][k]), force_feedback=bool(raw["master_force_feedback_on"][k]),
                 motors=tuple(("MIT", fb) for fb in (*feedback, grip)),
                 commands=tuple(raw[f"master_j{i}_mit_command_nm"][k] for i in range(1, 7)),
-                filtered_velocity_error=tuple(ctl.filtered_velocity_error),
-                local_damping_torque=tuple(ctl.local_damping_torque),
+                filtered_velocity_error=ctl.filtered_velocity_error,
+                local_damping_torque=ctl.local_damping_torque,
                 force_prediction_enabled=args.prediction, force_prediction_weight=tuple(ctl.force_prediction_weight),
                 prediction=ctl.prediction_observation)
             payload = master_payload(master_q, master_dq, float(raw["master_udp_grip_1"][k]))
