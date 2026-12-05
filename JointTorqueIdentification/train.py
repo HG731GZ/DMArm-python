@@ -1,0 +1,155 @@
+"""使用从端无负载轨迹训练六轴理论力矩模型，在 PyCharm 的 dmarm-torque 环境可直接运行。"""
+
+import argparse
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+import torch
+from torch.nn import functional as F
+from torch.utils.data import DataLoader
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from JointTorqueIdentification import AXES
+from JointTorqueIdentification.data import read_run, window_dataset
+from JointTorqueIdentification.model import FreeSpaceTorqueNet
+
+
+DATA_DIR = Path.home() / "Desktop" / "从端轨迹执行日志"
+CHECKPOINT_DIR = Path(__file__).resolve().parent / "checkpoints"
+VALIDATION_RUNS = ("J4", "多关节6")  # 各留出一轮单轴、六轴联合运动
+RATE_HZ = 100  # 数据窗口和推理入口的帧率，Hz
+HISTORY_MS = 240  # 窗口首末帧之间的时间，ms
+HIDDEN_SIZE = 48  # 单层 GRU 隐藏单元数
+BATCH_SIZE = 128  # 每次优化使用的窗口数
+EPOCHS = 30  # 完整训练时遍历训练集的轮数
+LEARNING_RATE = 0.001  # AdamW 学习率
+SEED = 42  # 控制初始权重和训练窗口乱序
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=DATA_DIR, help="包含各轨迹轮次的日志目录")
+    parser.add_argument("--val-runs", nargs="+", default=VALIDATION_RUNS, help="整轮留出的验证目录名")
+    parser.add_argument("--rate-hz", type=int, choices=(50, 100), default=RATE_HZ, help="窗口采样频率，Hz")
+    parser.add_argument("--history-ms", type=int, default=HISTORY_MS, help="首末帧时间跨度，ms")
+    parser.add_argument("--epochs", type=int, default=EPOCHS, help="完整训练轮数")
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE, help="每批窗口数")
+    parser.add_argument("--lr", type=float, default=LEARNING_RATE, help="AdamW 学习率")
+    parser.add_argument("--seed", type=int, default=SEED, help="随机种子")
+    parser.add_argument("--device", choices=("cpu", "cuda"), help="训练设备，默认使用可用的 CUDA 或 CPU")
+    parser.add_argument("--max-steps", type=int, help="限制总优化步数，供真实数据短程试跑使用")
+    parser.add_argument("--output", type=Path, help="按验证误差保存最佳检查点的位置")
+    args = parser.parse_args()
+    period_ms = 1000 // args.rate_hz
+    if args.history_ms < 2 * period_ms or args.history_ms % period_ms:
+        parser.error(f"历史跨度需为 {period_ms} ms 的整数倍，且至少覆盖两个间隔")
+    if min(args.epochs, args.batch_size, args.lr) <= 0 or (args.max_steps is not None and args.max_steps < 1):
+        parser.error("轮数、批量、学习率及步数上限均须为正")
+    return args
+
+
+def load_split(root, validation_names, rate_hz, window_size):
+    directories = {p.parent.name: p.parent for p in sorted(root.glob("*/sample.csv"))}
+    if not directories:
+        raise ValueError(f"{root} 中没有包含 sample.csv 的轨迹轮次")
+    held_out = set(validation_names)
+    if not held_out < directories.keys():
+        raise ValueError(f"验证轮次必须存在且至少留一轮训练。可选轮次为 {', '.join(directories)}")
+    training, validation = [], []
+    for name, directory in directories.items():
+        segments = read_run(directory, rate_hz, window_size)
+        is_validation = name in held_out
+        (validation if is_validation else training).extend(segments)
+        print(f"{'验证' if is_validation else '训练'} {name}  "
+              f"{sum(map(len, segments))} 帧，{len(segments)} 个连续片段")
+    return training, validation, sorted(directories.keys() - held_out)
+
+
+@torch.inference_mode()
+def validate(model, loader, device):
+    """以逐轴 N·m 计算留出误差，并与直接使用补偿力矩作外力矩的零基线对照。"""
+    model.eval()
+    error_sum = torch.zeros(AXES, device=device)
+    baseline_sum = torch.zeros_like(error_sum)
+    for window in loader:
+        window = window.to(device)
+        measured = window[:, -1, -AXES:]
+        error_sum += (model(window) - measured).abs().sum(dim=0)
+        baseline_sum += measured.abs().sum(dim=0)
+    return error_sum / len(loader.dataset), baseline_sum / len(loader.dataset)
+
+
+def save_checkpoint(path, contents):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as staging:
+        pending = Path(staging) / path.name
+        torch.save(contents, pending)
+        pending.replace(path)
+
+
+def format_axes(values):
+    return "  ".join(f"{v:.3f}" for v in values.tolist())
+
+
+def main():
+    args = parse_args()
+    device = torch.device(args.device or ("cuda" if torch.cuda.is_available() else "cpu"))
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(1)
+    window_size = 1 + args.history_ms // (1000 // args.rate_hz)
+    training, validation, training_names = load_split(args.data_dir, args.val_runs, args.rate_hz, window_size)
+    batches = DataLoader(window_dataset(training, window_size), batch_size=args.batch_size, shuffle=True)
+    held_out = DataLoader(window_dataset(validation, window_size), batch_size=args.batch_size)
+    print(f"设备 {device}，{args.rate_hz} Hz，每窗 {window_size} 帧，"
+          f"训练 {len(batches.dataset)} 窗，验证 {len(held_out.dataset)} 窗")
+
+    model = FreeSpaceTorqueNet(HIDDEN_SIZE)
+    model.fit_scaling(training)
+    model.to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    stem = "smoke" if args.max_steps is not None else "free_space"
+    output = args.output or CHECKPOINT_DIR / f"{stem}_{args.rate_hz}hz.pt"
+    best_score = float("inf")
+    step = 0
+    for epoch in range(1, args.epochs + 1):
+        model.train()
+        loss_sum = torch.zeros((), device=device)
+        count = 0
+        for window in batches:
+            window = window.to(device)
+            measured = window[:, -1, -AXES:]
+            residual = (model(window) - measured) / model.scale[-AXES:]
+            loss = F.smooth_l1_loss(residual, torch.zeros_like(residual))
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            optimizer.step()
+            count += len(window)
+            loss_sum += loss.detach() * len(window)
+            step += 1
+            if step == args.max_steps:
+                break
+
+        mae, baseline = validate(model, held_out, device)
+        score = (mae / model.scale[-AXES:]).mean().item()
+        print(f"第 {epoch} 轮，累计 {step} 步，本轮 {count} 窗，训练 SmoothL1 {loss_sum.item() / count:.5f}")
+        print(f"验证 MAE（J1～J6，N·m）  {format_axes(mae)}")
+        if epoch == 1:
+            print(f"零基线 MAE（J1～J6，N·m）  {format_axes(baseline)}")
+        if score < best_score:
+            best_score = score
+            save_checkpoint(output, {
+                "model": model.state_dict(), "hidden_size": HIDDEN_SIZE,
+                "rate_hz": args.rate_hz, "window_size": window_size,
+                "training_runs": training_names, "validation_runs": sorted(args.val_runs),
+                "steps": step, "epoch": epoch, "validation_mae_nm": mae.tolist(),
+            })
+            print(f"已保存 {output}")
+        if step == args.max_steps:
+            break
+
+
+if __name__ == "__main__":
+    main()
