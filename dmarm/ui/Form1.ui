@@ -1192,6 +1192,13 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
         </widget>
        </item>
        <item>
+        <widget class="QPushButton" name="zeroSlaveTorqueButton">
+         <property name="enabled"><bool>false</bool></property>
+         <property name="text"><string>从端空载置零</string></property>
+         <property name="toolTip"><string>确认从端空载后点击，以当前六轴外力矩估计为零点。再次点击会更新零点。</string></property>
+        </widget>
+       </item>
+       <item>
         <widget class="QPushButton" name="syncButton">
          <property name="toolTip"><string>将主端六轴切到 PV，按当前从端关节角执行一次限速同步。</string></property>
          <property name="text">

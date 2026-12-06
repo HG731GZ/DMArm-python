@@ -108,7 +108,7 @@ class TeleopPublisher(Thread):
                         return
                     self.set_publishing(False)
                     revision = self.revision
-        frame = link.fresh_feedback() if link else None
+        frame, estimate, torque_status = link.feedback_sample() if link else (None, None, None)
         with self.cv:
             # 停录、切换连接或发布会话后，正在发送的旧采样不能写进新文件。
             if revision != self.revision or self.closing:
@@ -129,8 +129,7 @@ class TeleopPublisher(Thread):
                     self.set_mode("auto", frame)
             if self.log_mode is not None:
                 self.log_generation = frame.generation if frame is not None else None
-                estimate = link.torque.for_frame(frame) if link and link.torque else None
-                self.logger.record(state, packet, frame, estimate)
+                self.logger.record(state, packet, frame, estimate, torque_status)
 
     def run(self):
         with closing(WinCycleTimer()) as timer:

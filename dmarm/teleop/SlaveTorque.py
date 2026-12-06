@@ -1,7 +1,9 @@
 """主端 CPU 短窗 GRU 和独立于收发、界面、CAN 控制的 5 ms 推理线程。"""
 
+from collections import deque
 from contextlib import closing
-from threading import Thread
+from enum import IntEnum
+from threading import Lock, Thread
 from typing import NamedTuple
 
 from JointTorqueIdentification import PERIOD_US
@@ -27,37 +29,99 @@ class TorqueEstimate(NamedTuple):
     segment: int
     tick_us: int
     fb_seq: int
-    expires_us: int
     values: tuple
+
+
+class TorqueStatus(IntEnum):
+    READY = 0
+    START = 1
+    SEGMENT_CHANGED = 2
+    INVALID_INPUT = 3
 
 
 class SlaveTorque(Thread):
     def __init__(self, link, estimator):
         super().__init__(name="DMArm-从端外力矩")
         self.link, self.estimator = link, estimator
-        self.segment = self.latest = None
+        self.segment = None
+        self.output = (None, TorqueStatus.START)
+        self.unloaded_baseline = None
+        self.frames = deque()
+        self.lock = Lock()
 
-    def sample(self, frame, tick_us, missed):
-        if frame is None or not frame.has_torque_inputs or tick_us > frame.torque_expires_us:
-            self.segment = self.latest = None
+    def received(self, frame):
+        """缓存已接收的业务包，保留整窗和窗首之前的最后一帧。"""
+        cutoff = frame.t4_us - self.estimator.window_size * PERIOD_US
+        with self.lock:
+            self.frames.append(frame)
+            while len(self.frames) > 1 and self.frames[1].t4_us <= cutoff:
+                self.frames.popleft()
+
+    def reset(self, reason):
+        self.estimator.reset()
+        self.segment = None
+        self.output = (None, reason)
+
+    def sample(self, frame, tick_us, predict):
+        if (frame is None or tick_us - frame.t4_us > self.link.timeout * 1_000_000
+                or not frame.has_torque_inputs):
+            self.reset(TorqueStatus.INVALID_INPUT)
             return
-        if missed or frame.torque_segment != self.segment:
-            self.estimator.reset()
-            self.latest = None
-            self.segment = frame.torque_segment
-        result = self.estimator.update(frame.q, frame.dq, frame.q_source, frame.dq_source, frame.raw_torque)
+        if self.segment is not None and frame.torque_segment != self.segment:
+            self.reset(TorqueStatus.SEGMENT_CHANGED)
+        self.segment = frame.torque_segment
+        result = self.estimator.update(frame.q, frame.dq, frame.q_source, frame.dq_source, frame.raw_torque,
+                                       predict=predict)
         if result is not None:
             # 第二项是电机侧实测减空载，取反得到环境作用于从端关节的力矩。
-            self.latest = TorqueEstimate(self.segment, tick_us, frame.timing.fb_seq,
-                                         frame.torque_expires_us, tuple(-result[1]))
+            estimate = TorqueEstimate(self.segment, tick_us, frame.timing.fb_seq, tuple(-result[1]))
+            self.output = (estimate, TorqueStatus.READY)
 
-    def for_frame(self, frame):
-        estimate = self.latest
-        if (frame is not None and estimate is not None and frame.has_torque_inputs
-                and estimate.segment == frame.torque_segment and estimate.fb_seq <= frame.timing.fb_seq
-                and now_us() <= min(frame.torque_expires_us, estimate.expires_us)):
-            return estimate
-        return None
+    def raw_snapshot(self):
+        # 先取已发布的结果，再取反馈快照，避免以更新的结果去匹配较旧的反馈帧。
+        estimate, status = self.output
+        frame = self.link.fresh_feedback()
+        if frame is None or not frame.has_torque_inputs:
+            return frame, None, TorqueStatus.INVALID_INPUT
+        if estimate is None:
+            return frame, None, status
+        if estimate.segment != frame.torque_segment:
+            return frame, None, TorqueStatus.SEGMENT_CHANGED
+        return frame, estimate, TorqueStatus.READY
+
+    def set_unloaded(self):
+        """用点击时的原始六轴估计替换本连接、当前从端会话的空载零点。"""
+        frame, estimate, _ = self.raw_snapshot()
+        if estimate is not None:
+            self.unloaded_baseline = (frame.timing.slave_session, estimate.values)
+        return estimate
+
+    def snapshot(self):
+        frame, estimate, status = self.raw_snapshot()
+        baseline = self.unloaded_baseline
+        if estimate is not None and baseline is not None and baseline[0] == frame.timing.slave_session:
+            values = tuple(value - zero for value, zero in zip(estimate.values, baseline[1]))
+            estimate = estimate._replace(values=values)
+        return frame, estimate, status
+
+    def advance(self, deadline):
+        """按固定网格选当拍已到达的包。短暂迟醒只补运动历史，网络只算最新一拍。"""
+        with self.lock:
+            elapsed = now_us() - deadline
+            if elapsed < 0:
+                return deadline
+            last = deadline + elapsed // PERIOD_US * PERIOD_US
+            first = max(deadline, last - (self.estimator.window_size - 1) * PERIOD_US)
+            slots = []
+            for tick in range(first, last + 1, PERIOD_US):
+                while len(self.frames) > 1 and self.frames[1].t4_us <= tick:
+                    self.frames.popleft()
+                frame = self.frames[0] if self.frames and self.frames[0].t4_us <= tick else None
+                slots.append((tick, frame))
+        # 最多补满整个窗口，旧样本自然移出；补算期间仍可读取同段的上一份估计。
+        for tick, frame in slots:
+            self.sample(frame, tick, predict=(tick == last))
+        return last + PERIOD_US
 
     def run(self):
         with closing(WinCycleTimer()) as timer:
@@ -65,10 +129,6 @@ class SlaveTorque(Thread):
             try:
                 while not self.link.stopping.is_set():
                     timer.wait_until(deadline / 1e6)
-                    frame = self.link.fresh_feedback()
-                    tick = now_us()
-                    skipped = max(0, (tick - deadline) // PERIOD_US)
-                    self.sample(frame, tick, skipped > 0)
-                    deadline += (skipped + 1) * PERIOD_US
+                    deadline = self.advance(deadline)
             finally:
-                self.latest = None
+                self.reset(TorqueStatus.START)

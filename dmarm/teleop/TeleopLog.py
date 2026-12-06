@@ -53,7 +53,8 @@ MASTER_COLUMNS = (
 )
 TIMING_COLUMNS = (*FeedbackTiming._fields, "t4_us")
 ESTIMATE_COLUMNS = ("torque_estimate_tick_us", "torque_estimate_fb_seq", *joint_columns("slave", "external_torque_nm"))
-CSV_COLUMNS = ("time_unix_s", "elapsed_s", *MASTER_COLUMNS, *SLAVE_COLUMNS, *TIMING_COLUMNS, *ESTIMATE_COLUMNS)
+CSV_COLUMNS = ("time_unix_s", "elapsed_s", *MASTER_COLUMNS, *SLAVE_COLUMNS, *TIMING_COLUMNS,
+               *ESTIMATE_COLUMNS, "torque_estimate_status")
 
 
 class TeleopSample(NamedTuple):
@@ -63,6 +64,7 @@ class TeleopSample(NamedTuple):
     payload: bytes | None
     slave: SlaveFrame | None
     estimate: TorqueEstimate | None = None
+    torque_status: int | None = None
 
     def master_motion(self, motors):
         if self.payload is not None:
@@ -127,6 +129,7 @@ class TeleopSample(NamedTuple):
             row.extend((None,) * len(ESTIMATE_COLUMNS))
         else:
             row.extend((self.estimate.tick_us, self.estimate.fb_seq, *self.estimate.values))
+        row.append(int(self.torque_status) if self.torque_status is not None else None)
         return ["NULL" if value is None else value for value in row]
 
 
@@ -141,9 +144,9 @@ class TeleopLog(Thread):
         self.samples = SimpleQueue()
         self.first_sample = None
 
-    def record(self, state, packet, slave, estimate=None):
+    def record(self, state, packet, slave, estimate=None, torque_status=None):
         payload = packet[len(HEADER):len(HEADER) + MASTER.size] if packet is not None else None
-        sample = TeleopSample(perf_counter(), time(), state, payload, slave, estimate)
+        sample = TeleopSample(perf_counter(), time(), state, payload, slave, estimate, torque_status)
         if self.first_sample is None:
             self.first_sample = sample
         self.samples.put(sample)

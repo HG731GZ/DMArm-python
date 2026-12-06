@@ -121,6 +121,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.display_timer.timeout.connect(self.refresh_pose_display)
         self.display_timer.start()
         ui.udpButton.clicked.connect(self.toggle_udp)
+        ui.zeroSlaveTorqueButton.clicked.connect(self.set_slave_unloaded)
         ui.syncButton.clicked.connect(lambda: self.command("sync", (self.udp,)))
         ui.followButton.clicked.connect(self.toggle_follow)
         ui.openButton.clicked.connect(self.toggle_device)
@@ -238,10 +239,19 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.command("follow", (self.udp,))
 
+    def set_slave_unloaded(self):
+        estimate = self.udp.torque.set_unloaded() if self.udp else None
+        if estimate is None:
+            self.ui.frameLog.appendPlainText("当前没有有效的从端外力矩估计，本次未置零。")
+        else:
+            values = "，".join(f"{value:.3f}" for value in estimate.values)
+            self.ui.frameLog.appendPlainText(f"从端已按空载置零，J1～J6 零点（N·m）：{values}")
+        self.refresh_pose_display()
+
     def refresh_pose_display(self):
         link = self.udp
-        frame = link.fresh_feedback() if link else None
-        estimate = link.torque.for_frame(frame) if link else None
+        frame, estimate, _ = link.feedback_sample() if link else (None, None, None)
+        self.ui.zeroSlaveTorqueButton.setEnabled(estimate is not None)
         if frame is not self.displayed_frame or estimate is not self.displayed_torque:
             self.show_slave_frame(frame, estimate)
             self.displayed_frame = frame

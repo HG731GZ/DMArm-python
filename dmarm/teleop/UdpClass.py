@@ -8,7 +8,6 @@ import socket
 from threading import Event, Lock, Thread
 from time import monotonic, perf_counter, time
 
-from JointTorqueIdentification import MAX_STATE_AGE_US
 from .SlaveTorque import SlaveTorque
 from .UdpEventLog import SocketEvent, UdpEventLog, now_us
 from .UdpProtocol import BUSINESS, NETWORK_ONLY, FeedbackTiming, decode_slave, encode_master
@@ -56,11 +55,6 @@ class SlaveFrame:
         return (self.reference_source != 0 and self.has_motion and 0 < self.timing.t_control_us <= self.timing.t3_us
                 and self.timing.t_state_us <= self.timing.t3_us
                 and all(map(isfinite, self.q_source + self.dq_source + self.raw_torque)))
-
-    @property
-    def torque_expires_us(self):
-        # 从端发送时的状态帧龄，加上到达主端后的停留时间。两端单调时钟分别做差。
-        return self.t4_us + MAX_STATE_AGE_US - (self.timing.t3_us - self.timing.t_state_us)
 
 
 class FeedbackOrder:
@@ -165,9 +159,11 @@ class UdpClass(Thread):
                             # 在接收端识别真实缺包；两次推理之间正常到达多个包仍属连续。
                             if (last is None or last.generation != generation or timing.fb_seq != last.timing.fb_seq + 1
                                     or values[:2] != (last.reference_source, last.teleop_state)
-                                    or not last.has_torque_inputs or t4 > last.torque_expires_us):
+                                    or not last.has_torque_inputs):
                                 torque_segment += 1
                             self.latest = SlaveFrame(*values, received, wall_time, generation, timing, t4, torque_segment)
+                            if self.torque is not None:
+                                self.torque.received(self.latest)
             if status == "new":
                 self.rx += 1
             else:
@@ -181,6 +177,12 @@ class UdpClass(Thread):
                 and monotonic() - frame.received <= self.timeout):
             return frame
         return None
+
+    def feedback_sample(self):
+        """取本次 UI 或日志采样的反馈、外力矩和辨识状态。"""
+        if self.torque is None:
+            return self.fresh_feedback(), None, None
+        return self.torque.snapshot()
 
     def fresh(self):
         """控制与跟随只使用含完整实际位置、速度的新鲜反馈。"""
