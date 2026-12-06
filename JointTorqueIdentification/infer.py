@@ -11,24 +11,28 @@ if not __package__:
 from JointTorqueIdentification import AXES, atomic_output
 from JointTorqueIdentification.data import read_motor_segments
 from JointTorqueIdentification.model import TorqueEstimator
+from JointTorqueIdentification.udp_data import read_udp_segments
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("run", type=Path, help="含 sample.csv 的单轮轨迹或遥操作日志目录")
+    parser.add_argument("run", type=Path, help="待回放的单轮日志目录")
     parser.add_argument("--checkpoint", type=Path,
-                        default=Path(__file__).resolve().parent / "checkpoints" / "gravity_residual_100hz.pt",
+                        default=Path(__file__).resolve().parent / "checkpoints" / "gravity_residual_udp_200hz.pt",
                         help="已训练的残差模型权重")
     parser.add_argument("--output", type=Path, required=True, help="预测结果 CSV 路径")
     args = parser.parse_args()
 
     estimator = TorqueEstimator(args.checkpoint)
-    segments = read_motor_segments(args.run, estimator.rate_hz, estimator.window_size)
+    udp = estimator.reference_fields == ("q_source", "qd_source")
+    segments = (read_udp_segments(args.run, estimator.window_size) if udp else
+                read_motor_segments(args.run, estimator.rate_hz, estimator.window_size))
     fields = ("tau_current_nm", "tau_free_motor_nm", "tau_motor_minus_free_nm", "tau_environment_nm")
     count = 0
     with atomic_output(args.output, "x", encoding="utf-8-sig", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["robot_timestamp_s", *(f"{field}_{j}" for field in fields for j in range(1, AXES + 1))])
+        writer.writerow(["slave_monotonic_s" if udp else "robot_timestamp_s",
+                         *(f"{field}_{j}" for field in fields for j in range(1, AXES + 1))])
         for times, frames in segments:
             estimator.reset()
             for stamp, frame in zip(times, frames):

@@ -11,6 +11,7 @@ from torch.utils.data import ConcatDataset
 from . import AXES, MOTION_FIELDS
 from .gravity import gravity_torque
 from .source_data import read_source_segments
+from .udp_data import read_udp_segments
 
 MOTION_COLUMNS = tuple(
     f"{field}_{joint}" for field in MOTION_FIELDS for joint in range(1, AXES + 1)
@@ -98,10 +99,11 @@ def read_motor_segments(directory: Path, rate_hz: int, window_size: int) -> list
     return segments
 
 
-def read_run(directory: Path, rate_hz: int, window_size: int) -> list[torch.Tensor]:
+def read_run(directory: Path, rate_hz: int, window_size: int, udp=False) -> list[torch.Tensor]:
     """第五组量同时用作因果历史的来源和训练标签，单位为扣除总重力后的 N·m。"""
     segments = []
-    for _, frames in read_motor_segments(directory, rate_hz, window_size):
+    raw = read_udp_segments(directory, window_size) if udp else read_motor_segments(directory, rate_hz, window_size)
+    for _, frames in raw:
         frames[:, -AXES:] -= gravity_torque(frames[:, :AXES])
         segments.append(torch.from_numpy(frames.astype(np.float32)))
     return segments

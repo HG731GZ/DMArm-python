@@ -19,11 +19,12 @@ from JointTorqueIdentification.model import TRAINING_TARGET, FreeSpaceTorqueNet
 
 DATA_DIR = Path(__file__).resolve().parent / "traindata" / "空载"
 CHECKPOINT_DIR = Path(__file__).resolve().parent / "checkpoints"
-VALIDATION_RUNS = ("J4", "多关节6")  # 各留出一轮单轴、六轴联合运动
-RATE_HZ = 100  # 数据窗口和推理入口的帧率，Hz
+VALIDATION_RUNS = ("20261206_153218_411241360", "20261206_154554_447733715",
+                   "20261206_155854_1032401736", "20261206_161148_349512409")  # J4、多关节6的两种速度
+RATE_HZ = 200  # 主端回放节拍，Hz
 HISTORY_MS = 240  # 窗口首末帧之间的时间，ms
 HIDDEN_SIZE = 48  # 单层 GRU 隐藏单元数
-BATCH_SIZE = 128  # 每次优化使用的窗口数
+BATCH_SIZE = 256  # 每次优化使用的窗口数
 EPOCHS = 30  # 完整训练时遍历训练集的轮数
 LEARNING_RATE = 0.001  # AdamW 学习率
 SEED = 42  # 控制初始权重和训练窗口乱序
@@ -53,20 +54,21 @@ def parse_args():
 
 
 def load_split(root, validation_names, rate_hz, window_size):
-    directories = {p.parent.name: p.parent for p in sorted(root.glob("*/sample.csv"))}
+    directories = {p.parent.name: p.parent for p in sorted(root.glob("*/metadata.json"))}
     if not directories:
-        raise ValueError(f"{root} 中没有包含 sample.csv 的轨迹轮次")
+        raise ValueError(f"{root} 中没有包含 metadata.json 的轨迹轮次")
     held_out = set(validation_names)
     if not held_out < directories.keys():
         raise ValueError(f"验证轮次必须存在且至少留一轮训练。可选轮次为 {', '.join(directories)}")
     training, validation = [], []
+    udp = rate_hz == 200 and any((d / "udp_feedback.csv").is_file() for d in directories.values())
     for name, directory in directories.items():
-        segments = read_run(directory, rate_hz, window_size)
+        segments = read_run(directory, rate_hz, window_size, udp)
         is_validation = name in held_out
         (validation if is_validation else training).extend(segments)
         print(f"{'验证' if is_validation else '训练'} {name}  "
               f"{sum(map(len, segments))} 帧，{len(segments)} 个连续片段")
-    return training, validation, sorted(directories.keys() - held_out)
+    return training, validation, sorted(directories.keys() - held_out), udp
 
 
 @torch.inference_mode()
@@ -98,7 +100,7 @@ def main():
     torch.manual_seed(args.seed)
     torch.set_num_threads(1)
     window_size = 1 + args.history_ms // (1000 // args.rate_hz)
-    training, validation, training_names = load_split(args.data_dir, args.val_runs, args.rate_hz, window_size)
+    training, validation, training_names, udp = load_split(args.data_dir, args.val_runs, args.rate_hz, window_size)
     batches = DataLoader(window_dataset(training, window_size), batch_size=args.batch_size, shuffle=True)
     held_out = DataLoader(window_dataset(validation, window_size), batch_size=args.batch_size)
     print(f"设备 {device}，{args.rate_hz} Hz，每窗 {window_size} 帧，"
@@ -110,7 +112,7 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
     stem = "gravity_residual_smoke" if args.max_steps is not None else "gravity_residual"
     if args.rate_hz == 200:
-        stem += "_source"
+        stem += "_udp" if udp else "_source"
     output = args.output or CHECKPOINT_DIR / f"{stem}_{args.rate_hz}hz.pt"
     best_score = float("inf")
     step = 0
@@ -144,7 +146,8 @@ def main():
                 "model": model.state_dict(), "hidden_size": HIDDEN_SIZE,
                 "training_target": TRAINING_TARGET, "gravity_parameters": GRAVITY_PARAMETERS,
                 "rate_hz": args.rate_hz, "window_size": window_size,
-                "reference_fields": ("q_source", "qd_source_raw") if args.rate_hz == 200 else ("q_ref", "qd_ref"),
+                "reference_fields": (("q_source", "qd_source") if udp else ("q_source", "qd_source_raw"))
+                if args.rate_hz == 200 else ("q_ref", "qd_ref"),
                 "training_runs": training_names, "validation_runs": sorted(args.val_runs),
                 "steps": step, "epoch": epoch, "validation_mae_nm": mae.tolist(),
             })
