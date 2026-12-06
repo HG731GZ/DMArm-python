@@ -599,8 +599,8 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
 (rad/s)</string></property><property name="toolTip"><string>从端回传的关节实际速度。</string></property></column>
            <column><property name="text"><string>从端命令力矩
 (N·m)</string></property><property name="toolTip"><string>从端阻抗控制页的命令力矩 tau_cmd（N·m）。缺测时显示“无效”。</string></property></column>
-           <column><property name="text"><string>从端加速度
-(rad/s²)</string></property><property name="toolTip"><string>从端实际关节角加速度，直接使用收到的 rad/s² 数值。NaN 显示“无效”，不按遥操作状态屏蔽；零为有效数值。</string></property></column>
+           <column><property name="text"><string>从端外力矩
+(N·m)</string></property><property name="toolTip"><string>主端短窗 GRU 估计的环境侧关节力矩（空载预测减去实测电流力矩）。建窗或反馈缺失时显示“—”。</string></property></column>
            <item row="0" column="8"><property name="text"><string>—</string></property><property name="textAlignment"><set>Qt::AlignCenter</set></property></item>
            <item row="1" column="8"><property name="text"><string>—</string></property><property name="textAlignment"><set>Qt::AlignCenter</set></property></item>
            <item row="2" column="8"><property name="text"><string>—</string></property><property name="textAlignment"><set>Qt::AlignCenter</set></property></item>

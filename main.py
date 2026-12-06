@@ -18,6 +18,7 @@ from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSet
 from dmarm.control.FrictionTuningLog import FrictionTuningLog
 from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN, Robot_UR
 from dmarm.teleop.TeleopLog import TeleopLog
+from dmarm.teleop.SlaveTorque import MasterTorqueEstimator
 from dmarm.teleop.TeleopPublisher import TeleopPublisher
 from dmarm.teleop.UdpClass import UdpClass
 from dmarm.ui.FrictionDialog import FrictionDialog
@@ -31,6 +32,7 @@ UDP_REMOTE_IP = "192.168.1.14"  # 从端目的地址
 UDP_REMOTE_PORT = 5005  # 从端目的端口
 UDP_SEND_PERIOD_MS = 5  # 主端命令发送间隔，单位 ms
 UDP_TIMEOUT_S = 1.0  # 从端状态新鲜时限，单位 s；运动联调前按现场确认
+SLAVE_TORQUE_MODEL = PROJECT_DIR / "config" / "gravity_residual_udp_200hz.onnx"  # 主端 CPU 推理的 49 帧 GRU
 TELEOP_LOG_ENABLED = True  # 遥操作时等从端开启跟随后自动记录 CSV，设为 False 时可用按钮手动记录
 POSE_PERIOD_S = 0.10  # 连续读取失能姿态的轮间隔，单位 s
 UI_REFRESH_MS = 10  # 界面快照刷新间隔，单位 ms
@@ -100,6 +102,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.udp = None
         self.last_session_ids = {}
         self.displayed_frame = None
+        self.displayed_torque = None
+        self.torque_estimator = MasterTorqueEstimator(SLAVE_TORQUE_MODEL)
         self.drawn_models = (None, None)
         self.closing_window = False
         ui.channelLabel.setText(f"设备 {CANFD_DEVICE_INDEX}  /  通道 {CANFD_CHANNEL_INDEX}  ·  1 / 5 Mbit/s")
@@ -181,6 +185,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.udp = UdpClass((UDP_LOCAL_IP, UDP_LOCAL_PORT),
                                 (UDP_REMOTE_IP, self.ui.remotePort.value()), UDP_TIMEOUT_S,
                                 session_changed=self.udp_session_changed.emit,
+                                torque_estimator=self.torque_estimator,
                                 command_history_s=(UDP_TIMEOUT_S + max(self.prediction_model.delay)
                                                    + 2 * self.prediction_model.step_s))
         except OSError as error:
@@ -236,9 +241,11 @@ class MainWindow(QtWidgets.QMainWindow):
     def refresh_pose_display(self):
         link = self.udp
         frame = link.fresh_feedback() if link else None
-        if frame is not self.displayed_frame:
-            self.show_slave_frame(frame)
+        estimate = link.torque.for_frame(frame) if link else None
+        if frame is not self.displayed_frame or estimate is not self.displayed_torque:
+            self.show_slave_frame(frame, estimate)
             self.displayed_frame = frame
+            self.displayed_torque = estimate
         view = self.ui.armView
         models = (view.master, view.slave)
         if models != self.drawn_models:
@@ -484,22 +491,21 @@ class MainWindow(QtWidgets.QMainWindow):
                 for label, value in zip(self.tool_fields[4:6], (fb.mos, fb.rotor) if fb else (0, 0)):
                     label.setStyleSheet("background-color: #ffc4c4" if value > 60 else "")
 
-    def show_slave_frame(self, frame):
-        """用同一帧刷新从端姿态、实际速度、关节力矩及实际加速度，断流时清除。"""
+    def show_slave_frame(self, frame, estimate):
+        """显示当前反馈以及同一连续段中最近可用的环境侧外力矩估计。"""
         model = self.arm_model.pose(frame.q, frame.dq, self.display_data) if frame and frame.has_motion else None
         self.ui.armView.slave = model
         table = self.ui.anglesTable
         for i in range(6):
-            angle = speed = torque = acceleration = "—"
+            angle = speed = torque = "—"
             if frame:
                 angle = f"{degrees(model.Angle[i]):.2f}" if model else "无效"
                 speed = "无效" if isnan(frame.dq[i]) else f"{frame.dq[i]:.3f}"
                 torque = "无效" if isnan(frame.command_torque[i]) else f"{frame.command_torque[i]:.3f}"
-                acceleration = "无效" if isnan(frame.ddq[i]) else f"{frame.ddq[i]:.3f}"
             table.item(i, 2).setText(angle)
             table.item(i, 6).setText(speed)
             table.item(i, 7).setText(torque)
-            table.item(i, 8).setText(acceleration)
+            table.item(i, 8).setText(f"{estimate.values[i]:.3f}" if estimate is not None else "—")
 
     def close_device(self):
         return self.worker.submit("close")

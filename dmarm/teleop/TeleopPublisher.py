@@ -129,7 +129,8 @@ class TeleopPublisher(Thread):
                     self.set_mode("auto", frame)
             if self.log_mode is not None:
                 self.log_generation = frame.generation if frame is not None else None
-                self.logger.record(state, packet, frame)
+                estimate = link.torque.for_frame(frame) if link and link.torque else None
+                self.logger.record(state, packet, frame, estimate)
 
     def run(self):
         with closing(WinCycleTimer()) as timer:

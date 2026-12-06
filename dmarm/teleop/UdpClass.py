@@ -8,6 +8,8 @@ import socket
 from threading import Event, Lock, Thread
 from time import monotonic, perf_counter, time
 
+from JointTorqueIdentification import MAX_STATE_AGE_US
+from .SlaveTorque import SlaveTorque
 from .UdpEventLog import SocketEvent, UdpEventLog, now_us
 from .UdpProtocol import BUSINESS, NETWORK_ONLY, FeedbackTiming, decode_slave, encode_master
 
@@ -43,10 +45,22 @@ class SlaveFrame:
     generation: int
     timing: FeedbackTiming
     t4_us: int
+    torque_segment: int = 0
 
     @property
     def has_motion(self):
         return bool(self.timing.t_state_us) and all(map(isfinite, self.q)) and all(map(isfinite, self.dq))
+
+    @property
+    def has_torque_inputs(self):
+        return (self.reference_source != 0 and self.has_motion and 0 < self.timing.t_control_us <= self.timing.t3_us
+                and self.timing.t_state_us <= self.timing.t3_us
+                and all(map(isfinite, self.q_source + self.dq_source + self.raw_torque)))
+
+    @property
+    def torque_expires_us(self):
+        # 从端发送时的状态帧龄，加上到达主端后的停留时间。两端单调时钟分别做差。
+        return self.t4_us + MAX_STATE_AGE_US - (self.timing.t3_us - self.timing.t_state_us)
 
 
 class FeedbackOrder:
@@ -75,7 +89,7 @@ class FeedbackOrder:
 
 class UdpClass(Thread):
     def __init__(self, local, peer, timeout, *, command_history_s, kind=BUSINESS,
-                 directory=None, session_changed=None):
+                 directory=None, session_changed=None, torque_estimator=None):
         super().__init__(name="DMArm-UDP")
         self.peer, self.timeout, self.kind = peer, timeout, kind
         self.latest = None
@@ -90,6 +104,7 @@ class UdpClass(Thread):
         self.cmd_seq = 0
         self.commands = deque()
         self.stopping = Event()
+        self.torque = SlaveTorque(self, torque_estimator) if torque_estimator is not None else None
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
             self.sock.bind(local)
@@ -103,9 +118,12 @@ class UdpClass(Thread):
         if self.log is not None:
             self.log.start()
         super().start()
+        if self.torque is not None:
+            self.torque.start()
 
     def run(self):
         generation = 0
+        torque_segment = 0
         while not self.stopping.is_set() and not self.error:
             try:
                 data, source = self.sock.recvfrom(65535)
@@ -144,7 +162,12 @@ class UdpClass(Thread):
                             if (last is None or last.timing.slave_session != timing.slave_session
                                     or received - last.received > self.timeout):
                                 generation += 1
-                            self.latest = SlaveFrame(*values, received, wall_time, generation, timing, t4)
+                            # 在接收端识别真实缺包；两次推理之间正常到达多个包仍属连续。
+                            if (last is None or last.generation != generation or timing.fb_seq != last.timing.fb_seq + 1
+                                    or values[:2] != (last.reference_source, last.teleop_state)
+                                    or not last.has_torque_inputs or t4 > last.torque_expires_us):
+                                torque_segment += 1
+                            self.latest = SlaveFrame(*values, received, wall_time, generation, timing, t4, torque_segment)
             if status == "new":
                 self.rx += 1
             else:
@@ -208,6 +231,8 @@ class UdpClass(Thread):
 
     def close(self):
         self.stopping.set()
+        if self.torque is not None:
+            self.torque.join()
         self.join()
         self.sock.close()
         if self.log is not None:

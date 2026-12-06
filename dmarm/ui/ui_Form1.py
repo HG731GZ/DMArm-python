@@ -826,9 +826,9 @@ class Ui_Form1(object):
 "(N·m)"))
         item.setToolTip(_translate("Form1", "从端阻抗控制页的命令力矩 tau_cmd（N·m）。缺测时显示“无效”。"))
         item = self.anglesTable.horizontalHeaderItem(8)
-        item.setText(_translate("Form1", "从端加速度\n"
-"(rad/s²)"))
-        item.setToolTip(_translate("Form1", "从端实际关节角加速度，直接使用收到的 rad/s² 数值。NaN 显示“无效”，不按遥操作状态屏蔽；零为有效数值。"))
+        item.setText(_translate("Form1", "从端外力矩\n"
+"(N·m)"))
+        item.setToolTip(_translate("Form1", "主端短窗 GRU 估计的环境侧关节力矩（空载预测减去实测电流力矩）。建窗或反馈缺失时显示“—”。"))
         __sortingEnabled = self.anglesTable.isSortingEnabled()
         self.anglesTable.setSortingEnabled(False)
         item = self.anglesTable.item(0, 8)

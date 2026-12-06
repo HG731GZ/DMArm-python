@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from dmarm.canfd.CanWorker import JOINTS, Snapshot
 from dmarm.control.Robot_UR import Robot_UR
+from .SlaveTorque import TorqueEstimate
 from .UdpClass import SlaveFrame
 from .UdpProtocol import FeedbackTiming, HEADER, MASTER
 
@@ -51,7 +52,8 @@ MASTER_COLUMNS = (
     *(f"master_j{n}_{field}" for n in JOINTS for field in ("mit_command_nm", "pv_command_rad")),
 )
 TIMING_COLUMNS = (*FeedbackTiming._fields, "t4_us")
-CSV_COLUMNS = ("time_unix_s", "elapsed_s", *MASTER_COLUMNS, *SLAVE_COLUMNS, *TIMING_COLUMNS)
+ESTIMATE_COLUMNS = ("torque_estimate_tick_us", "torque_estimate_fb_seq", *joint_columns("slave", "external_torque_nm"))
+CSV_COLUMNS = ("time_unix_s", "elapsed_s", *MASTER_COLUMNS, *SLAVE_COLUMNS, *TIMING_COLUMNS, *ESTIMATE_COLUMNS)
 
 
 class TeleopSample(NamedTuple):
@@ -60,6 +62,7 @@ class TeleopSample(NamedTuple):
     state: Snapshot | None
     payload: bytes | None
     slave: SlaveFrame | None
+    estimate: TorqueEstimate | None = None
 
     def master_motion(self, motors):
         if self.payload is not None:
@@ -120,6 +123,10 @@ class TeleopSample(NamedTuple):
             for attr, _ in SLAVE_JOINT_FIELDS:
                 row.extend(getattr(frame, attr))
             row.extend((*frame.grip, *frame.timing, frame.t4_us))
+        if self.estimate is None:
+            row.extend((None,) * len(ESTIMATE_COLUMNS))
+        else:
+            row.extend((self.estimate.tick_us, self.estimate.fb_seq, *self.estimate.values))
         return ["NULL" if value is None else value for value in row]
 
 
@@ -134,9 +141,9 @@ class TeleopLog(Thread):
         self.samples = SimpleQueue()
         self.first_sample = None
 
-    def record(self, state, packet, slave):
+    def record(self, state, packet, slave, estimate=None):
         payload = packet[len(HEADER):len(HEADER) + MASTER.size] if packet is not None else None
-        sample = TeleopSample(perf_counter(), time(), state, payload, slave)
+        sample = TeleopSample(perf_counter(), time(), state, payload, slave, estimate)
         if self.first_sample is None:
             self.first_sample = sample
         self.samples.put(sample)

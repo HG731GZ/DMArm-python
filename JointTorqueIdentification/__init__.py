@@ -6,6 +6,8 @@ from uuid import uuid4
 
 
 AXES = 6
+PERIOD_US = 5000  # UDP 推理采样周期，单位 μs
+MAX_STATE_AGE_US = 20000  # 实际状态最大帧龄，单位 μs
 MOTION_FIELDS = ("q_actual", "qd_actual", "q_ref", "qd_ref")
 
 

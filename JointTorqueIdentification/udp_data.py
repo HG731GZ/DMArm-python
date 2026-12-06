@@ -6,11 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+from . import MAX_STATE_AGE_US, PERIOD_US
 from .source_data import _axes, _columns
-
-
-PERIOD_US = 5000
-MAX_STATE_AGE_US = 20000  # 四拍未取得新状态即中断历史，单位 μs
 
 
 def read_udp_segments(directory: Path, window_size: int):
