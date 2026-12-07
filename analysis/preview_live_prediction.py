@@ -15,6 +15,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import main as settings
+from dmarm.canfd.CanWorker import ForceMode
 from dmarm.canfd.DMMotor import Feedback
 from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import PredictionConfig
@@ -63,6 +64,7 @@ def main():
                         force_damping=settings.FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD,
                         force_velocity_filter_s=settings.FORCE_FEEDBACK_VELOCITY_FILTER_S,
                         force_limit=settings.FORCE_FEEDBACK_LIMIT_NM,
+                        replay_deadband=settings.TORQUE_REPLAY_DEADBAND_NM, replay_gain=settings.TORQUE_REPLAY_GAIN,
                         force_prediction_enabled=args.prediction, force_prediction_weight=args.weight,
                         free_space_parameters=p)
     t = raw["elapsed_s"]
@@ -128,9 +130,12 @@ def main():
             elapsed.append(perf_counter() - begin)
             grip = None if src["master_gripper_motor_status"] == "NULL" else read_motor_feedback(src, "gripper")
             # 候选力矩写入真实日志序列化入口；开关状态及 MIT 指令列保留原日志，不代表预览力矩已实际输出。
+            force_mode = ForceMode.IMPEDANCE if src["master_force_feedback_on"] == "1" else None
+            if src.get("master_torque_replay_on") == "1":
+                force_mode = ForceMode.REPLAY
             state = SimpleNamespace(opened=True, faulted=False,
                 feedback_at=float(now - raw["master_feedback_max_age_ms"][k] / 1000),
-                cycles=int(raw["master_can_cycle"][k]), force_feedback=bool(raw["master_force_feedback_on"][k]),
+                cycles=int(raw["master_can_cycle"][k]), force_mode=force_mode,
                 motors=tuple(("MIT", fb) for fb in (*feedback, grip)),
                 commands=tuple(raw[f"master_j{i}_mit_command_nm"][k] for i in range(1, 7)),
                 filtered_velocity_error=ctl.filtered_velocity_error,

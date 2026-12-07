@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass, replace
+from enum import Enum
 from math import degrees, isfinite
 from threading import Condition, Thread
 from time import monotonic, perf_counter
@@ -18,6 +19,11 @@ JOINTS = tuple(range(1, 7))
 ALL = (*JOINTS, 7)
 READ_ORDER = (7, *JOINTS)  # 先探测可拆示教器，再取得新鲜的六轴反馈。
 PRIORITY = {"stop": 1, "disable": 2, "disable_all": 3, "close": 4}
+
+
+class ForceMode(Enum):
+    IMPEDANCE = "阻抗力反馈"
+    REPLAY = "从端外力回放"
 
 
 @dataclass(frozen=True)
@@ -45,7 +51,7 @@ class Snapshot:
     uncertain: frozenset
     streaming: bool
     gravity: bool
-    force_feedback: bool
+    force_mode: ForceMode | None
     filtered_velocity_error: tuple[float, ...] | None
     local_damping_torque: tuple[float, ...] | None
     force_prediction_enabled: bool
@@ -165,7 +171,7 @@ class CanWorker(Thread):
                 self.bus.started, bool(self.current or self.pending), self.first_read,
                 active, active & self.verified, active & self.owned, active & self.uncertain,
                 self.streaming, bool(self.controller and self.controller.gravity_on),
-                self.force_link is not None,
+                self.force_mode,
                 tuple(velocity_error) if velocity_error is not None else None,
                 tuple(local_damping) if local_damping is not None else None,
                 bool(self.controller and self.controller.force_prediction_enabled),
@@ -404,10 +410,14 @@ class CanWorker(Thread):
         if self.remote_action:
             self.update_remote()
         link = self.slave_link
-        frame = link.fresh() if link is not None else None
+        estimate = None
+        if self.force_mode is ForceMode.REPLAY:
+            frame, estimate = self.force_feedback_sample(link)
+        else:
+            frame = link.fresh() if link is not None else None
         if ctl is not None:
             self.update_velocity_observation(link, frame, self.joint_sample, self.force_feedback_max_age)
-        force_torque = self.force_feedback_torque(link, frame)
+        force_torque = self.force_feedback_torque(link, frame, estimate)
         if ctl and ctl.gravity_on and any(motors[n].mode == 1 for n in JOINTS):
             feedback = tuple(motors[n].feedback for n in JOINTS)
             torques = ctl.gravity_commands(feedback)
@@ -439,6 +449,8 @@ class CanWorker(Thread):
         expires_at = sampled_at + self.bus.command_max_age
         if force_torque is not None:
             expires_at = min(expires_at, sampled_at + self.force_feedback_max_age)
+            if self.force_mode is ForceMode.REPLAY:
+                expires_at = min(expires_at, estimate.input_at + self.force_feedback_max_age)
         remote = frame if force_torque is not None else self.remote_frame
         if remote is not None and (force_torque is not None or self.remote_action == "follow"):
             remote_link = self.force_link if force_torque is not None else self.remote_link
@@ -464,7 +476,7 @@ class CanWorker(Thread):
             self.hold_remote("停止发送")
         has_mit = any(self.bus.motors[n].mode == 1 for n in JOINTS)
         if self.streaming and (self.force_output_pending or remote or has_mit or not self.bus.applied):
-            # 换模回读后的首批持位目标也要确认；末帧撤去摩擦助力和阻抗反馈。
+            # 换模回读后的首批持位目标也要确认；末帧撤去摩擦助力和力反馈。
             self.cycle(include_friction=False)
         self.bus.request("stop")
         self.streaming = False
@@ -588,8 +600,10 @@ class CanWorker(Thread):
         self.remote_link = self.remote_frame = None
         self.remote_action = ""
 
-    def clear_force_feedback(self):
-        self.force_link = self.force_generation = None
+    def clear_force_feedback(self, reason=None):
+        if reason is not None:
+            self.report(f"{reason}，{self.force_mode.value}已关闭")
+        self.force_mode = self.force_link = self.force_segment = None
 
     def reset_velocity_filter(self):
         self.velocity_stream = None
@@ -636,48 +650,67 @@ class CanWorker(Thread):
     def slave_allows_force_feedback(self, frame):
         return not self.force_requires_slave_follow or (frame is not None and frame.teleop_state != 0)
 
-    def can_reflect_force(self, state):
-        return (state.opened and state.streaming and state.gravity and state.coherent
+    def force_feedback_sample(self, link):
+        """为控制和按钮取同段的运动帧和外力矩，按回放所用源采样的时间判断新鲜度。"""
+        if link is None:
+            return None, None
+        frame, estimate, _ = link.feedback_sample()
+        if estimate is not None and perf_counter() < estimate.input_at + self.force_feedback_max_age:
+            return frame, estimate
+        return (frame if frame is not None and frame.has_motion else None), None
+
+    def can_reflect_force(self, state, mode, frame, estimate):
+        if frame is None or not self.slave_allows_force_feedback(frame):
+            return False
+        if mode is ForceMode.REPLAY:
+            source_ready = estimate is not None
+        else:
+            source_ready = not state.force_prediction_enabled or state.prediction is not None
+        return (source_ready and state.opened and state.streaming and state.gravity and state.coherent
                 and not state.uncertain and not state.faulted
                 and state.joint_sample_at > 0 and perf_counter() - state.joint_sample_at <= self.force_feedback_max_age
                 and any(self.controller.force_limit)
-                and (not self.controller.force_prediction_enabled or state.prediction is not None)
-                and all(n in state.owned and mode == "MIT" for n, (mode, _) in zip(JOINTS, state.motors)))
+                and all(n in state.owned and motor_mode == "MIT" for n, (motor_mode, _) in zip(JOINTS, state.motors)))
 
-    def start_force_feedback(self, link):
-        frame = link.fresh() if link else None
-        if frame is None or not self.can_reflect_force(self.state):
-            self.report("力反馈需要六轴 MIT 使能、重力补偿及新鲜主从反馈；预测补偿还需要主端持续发布并完成初始化")
+    def start_force_feedback(self, link, mode=ForceMode.IMPEDANCE):
+        frame, estimate = self.force_feedback_sample(link)
+        if frame is not None and not self.slave_allows_force_feedback(frame):
+            self.report(f"从端未开启跟随，无法开启{mode.value}")
             return
-        if not self.slave_allows_force_feedback(frame):
-            self.report("从端未开启跟随，无法开启阻抗力反馈")
+        if link is not self.slave_link or not self.can_reflect_force(self.state, mode, frame, estimate):
+            source = "有效的从端外力矩估计" if mode is ForceMode.REPLAY else "新鲜的从端运动反馈（启用预测时须完成初始化）"
+            self.report(f"开启{mode.value}需要六轴 MIT 使能、重力补偿、新鲜主端反馈及{source}")
             return
+        self.force_mode = mode
         self.force_link = link
-        self.force_generation = frame.generation
-        self.report("自由空间预测补偿力反馈已开启" if self.controller.force_prediction_enabled else "关节阻抗力反馈已开启")
+        self.force_segment = estimate.segment if mode is ForceMode.REPLAY else frame.generation
+        name = mode.value
+        if mode is ForceMode.IMPEDANCE and self.controller.force_prediction_enabled:
+            name = "自由空间预测补偿力反馈"
+        self.report(f"{name}已开启")
 
-    def force_feedback_torque(self, link, frame):
-        """力反馈开启时使用本轮观测值输出阻抗力矩。"""
-        if self.force_link is None:
-            return None
-        if link is not self.force_link or frame is None or frame.generation != self.force_generation:
-            self.clear_force_feedback()
-            self.report("从端关节位置断流，阻抗力反馈已关闭")
-            return None
-        if not self.slave_allows_force_feedback(frame):
-            self.clear_force_feedback()
-            self.report("从端已退出跟随，阻抗力反馈已关闭")
+    def force_feedback_torque(self, link, frame, estimate):
+        """每拍按所选模式输出电机侧力矩，所用反馈失效时撤力并关闭该模式。"""
+        if self.force_mode is None:
             return None
         sample = self.joint_sample
-        if sample is None or perf_counter() - sample.oldest_at > self.force_feedback_max_age:
-            self.clear_force_feedback()
-            self.report("主端六轴反馈缺失或已过期，阻抗力反馈已关闭")
-            return None
-        if self.controller.force_prediction_enabled and self.controller.prediction_observation is None:
-            self.clear_force_feedback()
-            self.report("主端发布已结束或预测会话未就绪，力反馈已关闭")
-            return None
-        return self.controller.impedance_torque(sample.feedback, frame.q)
+        if link is not self.force_link or frame is None:
+            self.clear_force_feedback("从端关节反馈中断")
+        elif not self.slave_allows_force_feedback(frame):
+            self.clear_force_feedback("从端已退出跟随")
+        elif sample is None or perf_counter() - sample.oldest_at > self.force_feedback_max_age:
+            self.clear_force_feedback("主端六轴反馈缺失或已过期")
+        elif self.force_mode is ForceMode.REPLAY:
+            if estimate is not None and estimate.segment == self.force_segment:
+                return self.controller.replay_torque(estimate.values)
+            self.clear_force_feedback("从端外力矩估计中断或已过期")
+        elif frame.generation != self.force_segment:
+            self.clear_force_feedback("从端反馈已切换连续段")
+        elif self.controller.force_prediction_enabled and self.controller.prediction_observation is None:
+            self.clear_force_feedback("主端发布已结束或预测会话未就绪")
+        else:
+            return self.controller.impedance_torque(sample.feedback, frame.q)
+        return None
 
     def hold_remote(self, reason):
         self.clear_remote()
@@ -755,10 +788,12 @@ class CanWorker(Thread):
             self.report("CAN FD 设备已释放")
             return
         if action == "force_on":
-            self.start_force_feedback(nodes[0])
+            self.start_force_feedback(*nodes)
             return
         if action == "force_off":
             self.clear_force_feedback()
+            if self.streaming and self.force_output_pending:
+                self.cycle()
             self.report("力反馈已关闭")
             return
         if self.listen_only or not self.bus.started:
@@ -899,6 +934,7 @@ class CanWorker(Thread):
     def connection_lost(self, error):
         self.uncertain.update(self.owned)
         self.streaming = self.tracking = False
+        self.clear_force_feedback()
         self.set_tuning_axis(None)
         self.faulted = True
         self.report(str(error))

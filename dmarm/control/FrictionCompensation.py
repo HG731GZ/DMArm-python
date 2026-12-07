@@ -359,10 +359,10 @@ class FrictionCompensation:
             else:
                 position_event, assist_event = "重复反馈", "沿用上拍"
                 observed_start = motion.start
-            # 阻抗是当拍实际使用的电机侧力矩。即使速度为零或反馈帧重复，也须立即撤去对抗助力。
+            # 力反馈取当拍实际使用的电机侧力矩，速度为零或反馈帧重复时也要撤去对抗助力。
             if force_torque is not None and force_torque[i] * ratio * motion.direction < 0:
                 if motion.start is not None:
-                    assist_event = "反向阻抗撤力"
+                    assist_event = "反向力反馈撤力"
                 motion.start = None
             torques[i] = motion.direction * axis.stiction_nm * motion.stiction_gain
             if tuning_axis is not None:

@@ -1,4 +1,4 @@
-"""UR 主端 MIT 重力补偿、关节阻抗力反馈和 PV 预设位目标换算。"""
+"""UR 主端 MIT 重力补偿、关节力反馈和 PV 预设位目标换算。"""
 
 from math import expm1, isfinite
 from typing import NamedTuple
@@ -36,7 +36,7 @@ class PredictionObservation(NamedTuple):
 
 class ArmController:
     def __init__(self, home, gravity_gain, gravity_axes, *, arm_model, gravity_data,
-                 force_stiffness, force_damping, force_velocity_filter_s, force_limit,
+                 force_stiffness, force_damping, force_velocity_filter_s, force_limit, replay_deadband, replay_gain,
                  force_prediction_enabled, force_prediction_weight, free_space_parameters):
         self.home = six_values("预设角", home)
         self.arm_model = arm_model
@@ -47,10 +47,14 @@ class ArmController:
         self.force_stiffness = six_values("关节反馈刚度", force_stiffness)
         self.force_damping = six_values("关节反馈阻尼", force_damping)
         self.force_limit = six_values("关节反馈力矩上限", force_limit)
+        self.replay_deadband = six_values("从端外力回放死区", replay_deadband)
+        self.replay_gain = six_values("从端外力回放增益", replay_gain)
         self.stiffness_limits = tuple(zip(self.force_stiffness.tolist(), self.force_limit.tolist()))
         self.force_prediction_weight = six_values("预测位置补偿权重", force_prediction_weight)
         if (self.force_stiffness < 0).any() or (self.force_damping < 0).any() or (self.force_limit < 0).any():
             raise ValueError("关节反馈刚度、阻尼和力矩上限均须为非负数")
+        if (self.replay_deadband < 0).any() or (self.replay_gain < 0).any():
+            raise ValueError("从端外力回放的死区和增益均须为非负数")
         if ((self.force_prediction_weight < 0) | (self.force_prediction_weight > 1)).any():
             raise ValueError("预测位置补偿权重各项须位于 0～1")
         if not isfinite(force_velocity_filter_s) or force_velocity_filter_s < 0:
@@ -143,3 +147,9 @@ class ArmController:
         error = Robot_UR.wrap(np.asarray(slave_q) - master_q)
         joint_torque = self.force_stiffness * error + self.local_damping_torque
         return np.clip(joint_torque, -self.force_limit, self.force_limit) / Robot_UR.ratio
+
+    def replay_torque(self, external_torque):
+        """在从端 DH 关节侧扣除死区，保留环境施力方向，限幅后换算到主端电机侧。"""
+        excess = np.maximum(np.abs(external_torque) - self.replay_deadband, 0.0)
+        magnitude = np.minimum(excess * self.replay_gain, self.force_limit)
+        return np.sign(external_torque) * magnitude / Robot_UR.ratio

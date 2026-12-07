@@ -8,7 +8,7 @@ from threading import Thread
 from time import perf_counter, time
 from typing import NamedTuple
 
-from dmarm.canfd.CanWorker import JOINTS, Snapshot
+from dmarm.canfd.CanWorker import JOINTS, ForceMode, Snapshot
 from dmarm.control.Robot_UR import Robot_UR
 from .SlaveTorque import TorqueEstimate
 from .UdpClass import SlaveFrame
@@ -36,7 +36,7 @@ SLAVE_COLUMNS = (
     "slave_gripper_open", "slave_gripper_current_raw", "slave_gripper_position_raw",
 )
 MASTER_COLUMNS = (
-    "master_can_cycle", "master_feedback_max_age_ms", "master_force_feedback_on",
+    "master_can_cycle", "master_feedback_max_age_ms", "master_force_feedback_on", "master_torque_replay_on",
     *joint_columns("master", "q_rad"), "master_udp_mode", "master_udp_grip_1", "master_udp_grip_2", "master_udp_grip_3",
     *joint_columns("master", "dq_rad_s"), *joint_columns("master", "filtered_velocity_error_rad_s"),
     *joint_columns("master", "local_damping_nm"),
@@ -83,7 +83,8 @@ class TeleopSample(NamedTuple):
         if state is None or not state.opened or state.faulted:
             return (None,) * len(MASTER_COLUMNS)
         age_ms = (self.sampled_at - state.feedback_at) * 1000 if state.feedback_at else None
-        row = [state.cycles, age_ms, int(state.force_feedback), *self.master_motion(state.motors)]
+        row = [state.cycles, age_ms, int(state.force_mode is ForceMode.IMPEDANCE),
+               int(state.force_mode is ForceMode.REPLAY), *self.master_motion(state.motors)]
         velocity_error = state.filtered_velocity_error if self.slave is not None and self.slave.has_motion else None
         row.extend(velocity_error if velocity_error is not None else (None,) * len(JOINTS))
         row.extend(state.local_damping_torque if state.local_damping_torque is not None else (None,) * len(JOINTS))

@@ -3,6 +3,7 @@
 from collections import deque
 from contextlib import closing
 from enum import IntEnum
+from math import isfinite
 from threading import Lock, Thread
 from typing import NamedTuple
 
@@ -30,6 +31,7 @@ class TorqueEstimate(NamedTuple):
     tick_us: int
     fb_seq: int
     values: tuple
+    input_at: float  # 该拍实际状态和控制参考中较早的采样时刻，折算到主端 QPC 秒
 
 
 class TorqueStatus(IntEnum):
@@ -79,7 +81,14 @@ class SlaveTorque(Thread):
         result = self.estimator.append_input(sample, predict=predict)
         if result is not None:
             # 第二项是电机侧实测减空载，取反得到环境作用于从端关节的力矩。
-            estimate = TorqueEstimate(self.segment, tick_us, frame.timing.fb_seq, tuple(-result[1]))
+            values = tuple(-result[1])
+            if not all(map(isfinite, values)):
+                self.output = (None, TorqueStatus.INVALID_INPUT)
+                return
+            timing = frame.timing
+            # 重复发布或重复推理时，保留源采样已经经过的时间，供回放限制指令有效期。
+            age_us = timing.t3_us - min(timing.t_state_us, timing.t_control_us)
+            estimate = TorqueEstimate(self.segment, tick_us, timing.fb_seq, values, (frame.t4_us - age_us) / 1e6)
             self.output = (estimate, TorqueStatus.READY)
 
     def raw_snapshot(self):

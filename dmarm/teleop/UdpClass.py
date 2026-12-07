@@ -179,7 +179,7 @@ class UdpClass(Thread):
         return None
 
     def feedback_sample(self):
-        """取本次 UI 或日志采样的反馈、外力矩和辨识状态。"""
+        """取同一连续段的反馈、已应用空载零点的外力矩和辨识状态。"""
         if self.torque is None:
             return self.fresh_feedback(), None, None
         return self.torque.snapshot()

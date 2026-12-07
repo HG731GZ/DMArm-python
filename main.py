@@ -11,7 +11,7 @@ from dmarm.canfd.CanConfig import (
     CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S as CAN_CYCLE_DELAY_S,
     QUERY_TIMEOUT_S, VELOCITY_CALIBRATION_FILE, create_joint_can_bus,
 )
-from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker
+from dmarm.canfd.CanWorker import ALL, JOINTS, CanWorker, ForceMode
 from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import PredictionConfig
 from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSettings
@@ -58,10 +58,13 @@ FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0
 # J1～J6 反馈先合成弹簧和阻尼，再按关节侧上限限幅。
 FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD = (40.0, 40.0, 40.0, 15.0, 15.0, 15.0)  # 关节刚度，单位 N·m/rad
 FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD = (0.10, 0.10, 0.10, 0.05, 0.05, 0.05)  # 主端本地阻尼，力矩为负系数乘实测关节速度，单位 N·m·s/rad
-FORCE_FEEDBACK_MAX_AGE_S = 0.05  # 力反馈使用的完整六轴采样时限，单位 s
+FORCE_FEEDBACK_MAX_AGE_S = 0.05  # 主端六轴反馈和从端外力回放源采样的有效时限，单位 s
 FORCE_FEEDBACK_VELOCITY_FILTER_S = 0.010  # 日志中速度差的一阶低通时间常数，单位 s；本地阻尼直接使用主端实测速度
-# J1～J6 关节侧反馈分量的对称上限，单位 N·m；0 关闭该轴的弹簧和阻尼。
+# J1～J6 阻抗与外力回放共用的关节侧对称上限，单位 N·m；0 关闭该轴力反馈。
 FORCE_FEEDBACK_LIMIT_NM = (6, 6, 6, 2, 2, 2)
+# 按 2026-12-07 19:22 遥操作日志标定，取值依据见 logs/字段说明.md。
+TORQUE_REPLAY_DEADBAND_NM = (5.4, 3.0, 5.8, 1.8, 1.5, 1.5)  # J1～J6 从端外力矩死区半宽，单位 N·m
+TORQUE_REPLAY_GAIN = (0.20,) * 3 + (0.28,) * 3  # J1～J3、J4～J6 各共用一个死区外缩放增益，无量纲
 
 UR_HOME_RAD = (-pi/2, -pi/2, -pi/2, -pi/2, pi/2, 0)  # DH 预设关节角，单位 rad
 PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
@@ -135,7 +138,8 @@ class MainWindow(QtWidgets.QMainWindow):
         ui.pvButton.clicked.connect(lambda: self.command("pv"))
         ui.gravityButton.clicked.connect(self.toggle_gravity)
         ui.frictionToggleButton.clicked.connect(self.toggle_friction)
-        ui.forceFeedbackButton.clicked.connect(self.toggle_force_feedback)
+        ui.forceFeedbackButton.clicked.connect(lambda: self.toggle_force_feedback(ForceMode.IMPEDANCE))
+        ui.torqueReplayButton.clicked.connect(lambda: self.toggle_force_feedback(ForceMode.REPLAY))
         ui.homeButton.clicked.connect(lambda: self.command("home"))
         ui.toolMitButton.clicked.connect(lambda: self.command("tool_mit"))
         ui.toolPvtButton.clicked.connect(lambda: self.command("tool_pvt"))
@@ -312,11 +316,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.friction_settings.enabled = enabled
         self.ui.frictionToggleButton.setText("关闭摩擦补偿" if enabled else "开启摩擦补偿")
 
-    def toggle_force_feedback(self):
-        if self.worker.state.force_feedback:
+    def toggle_force_feedback(self, mode):
+        if self.worker.state.force_mode is mode:
             self.command("force_off")
         else:
-            self.command("force_on", (self.udp,))
+            self.command("force_on", (self.udp, mode))
 
     def toggle_lock(self, node):
         mode, _ = self.worker.state.motors[node - 1]
@@ -365,6 +369,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                        force_damping=FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD,
                                        force_velocity_filter_s=FORCE_FEEDBACK_VELOCITY_FILTER_S,
                                        force_limit=FORCE_FEEDBACK_LIMIT_NM,
+                                       replay_deadband=TORQUE_REPLAY_DEADBAND_NM, replay_gain=TORQUE_REPLAY_GAIN,
                                        force_prediction_enabled=self.prediction_config.enabled,
                                        force_prediction_weight=self.prediction_config.position_weight,
                                        free_space_parameters=self.prediction_model)
@@ -438,12 +443,11 @@ class MainWindow(QtWidgets.QMainWindow):
         modes = [mode for mode, _ in state.motors[:6]]
         ui.gravityButton.setEnabled(six_active)
         ui.gravityButton.setText("关闭重力补偿" if state.gravity else "开启重力补偿")
-        force_frame = self.udp.fresh() if self.udp else None
-        ui.forceFeedbackButton.setEnabled(
-            ready and worker.slave_allows_force_feedback(force_frame)
-            and (state.force_feedback or (force_frame is not None and worker.can_reflect_force(state)))
-        )
-        ui.forceFeedbackButton.setText("关闭阻抗力反馈" if state.force_feedback else "开启阻抗力反馈")
+        force_frame, estimate = worker.force_feedback_sample(self.udp)
+        for button, mode in ((ui.forceFeedbackButton, ForceMode.IMPEDANCE), (ui.torqueReplayButton, ForceMode.REPLAY)):
+            selected = state.force_mode is mode
+            button.setEnabled(ready and (selected or worker.can_reflect_force(state, mode, force_frame, estimate)))
+            button.setText(("关闭" if selected else "开启") + mode.value)
         ui.homeButton.setEnabled(six_active)
         for button in (ui.toolMitButton, ui.toolPvtButton):
             button.setEnabled(idle and 7 in state.verified)

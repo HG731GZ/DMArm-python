@@ -795,7 +795,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
          <item row="1" column="4">
           <widget class="QPushButton" name="frictionToggleButton">
            <property name="text"><string>开启摩擦补偿</string></property>
-           <property name="toolTip"><string>使用 MIT 重力补偿的关节在停稳起步或确认换向时提供起动助力。某轴的阻抗反馈力矩与起动方向相反时，该轴立即结束本次助力。</string></property>
+           <property name="toolTip"><string>使用 MIT 重力补偿的关节在停稳起步或确认换向时提供起动助力。某轴的力反馈与起动方向相反时，该轴立即结束本次助力。</string></property>
           </widget>
          </item>
          <item row="1" column="5">
@@ -804,11 +804,18 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
            <property name="toolTip"><string>打开调参窗口时关闭全局摩擦补偿。单轴调参时所选轴使用 MIT，其余五轴按实测位置 PV 持位。</string></property>
           </widget>
          </item>
-         <item row="1" column="3">
+         <item row="1" column="2">
           <widget class="QPushButton" name="forceFeedbackButton">
            <property name="enabled"><bool>false</bool></property>
            <property name="text"><string>开启阻抗力反馈</string></property>
-           <property name="toolTip"><string>六轴 MIT 重力补偿开启后，关节位置弹簧与主端本地阻尼合成阻抗力矩，各轴单独限幅。启用预测补偿时使用修正后的弹簧力矩。上限为 0 时关闭该轴力反馈。启用跟随限制时，从端退出跟随会自动关闭力反馈并禁用此按钮。</string></property>
+           <property name="toolTip"><string>六轴 MIT 重力补偿开启后，关节位置弹簧与主端本地阻尼合成阻抗力矩，各轴单独限幅。上限为 0 时关闭该轴反馈。启用预测补偿时使用修正后的弹簧力矩。点击开启会切换到阻抗力反馈。启用跟随限制时，从端退出跟随会自动关闭反馈。</string></property>
+          </widget>
+         </item>
+         <item row="1" column="3">
+          <widget class="QPushButton" name="torqueReplayButton">
+           <property name="enabled"><bool>false</bool></property>
+           <property name="text"><string>开启从端外力回放</string></property>
+           <property name="toolTip"><string>六轴 MIT 重力补偿开启且从端外力矩估计有效时，可切换到外力回放。各轴使用关节表中的从端外力矩，扣除死区后缩放，沿用阻抗力反馈上限。估计中断或过期时自动关闭回放。</string></property>
           </widget>
          </item>
          <item row="3" column="0"><widget class="QPushButton" name="clearButton"><property name="text"><string>整臂清错</string></property><property name="enabled"><bool>false</bool></property></widget></item>
@@ -1195,7 +1202,7 @@ QHeaderView::section { background: #eaf0f3; padding: 4px; border: none; color: #
         <widget class="QPushButton" name="zeroSlaveTorqueButton">
          <property name="enabled"><bool>false</bool></property>
          <property name="text"><string>从端空载置零</string></property>
-         <property name="toolTip"><string>确认从端空载后点击，以当前六轴外力矩估计为零点。再次点击会更新零点。</string></property>
+         <property name="toolTip"><string>确认从端空载后点击，以当前六轴外力矩估计为零点。关节表、日志和外力回放同时使用此零点。再次点击会更新零点。</string></property>
         </widget>
        </item>
        <item>
