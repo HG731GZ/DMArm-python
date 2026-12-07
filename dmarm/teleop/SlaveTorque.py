@@ -7,7 +7,7 @@ from threading import Lock, Thread
 from typing import NamedTuple
 
 from JointTorqueIdentification import PERIOD_US
-from JointTorqueIdentification.history import TorqueHistory
+from JointTorqueIdentification.history import TorqueHistory, prepare_input
 from dmarm.WinCycleTimer import WinCycleTimer
 from .UdpEventLog import now_us
 
@@ -47,6 +47,7 @@ class SlaveTorque(Thread):
         self.output = (None, TorqueStatus.START)
         self.unloaded_baseline = None
         self.frames = deque()
+        self.prepared_feedback = (None, None)
         self.lock = Lock()
 
     def received(self, frame):
@@ -59,6 +60,7 @@ class SlaveTorque(Thread):
 
     def reset(self, reason):
         self.estimator.reset()
+        self.prepared_feedback = (None, None)
         self.segment = None
         self.output = (None, reason)
 
@@ -70,8 +72,11 @@ class SlaveTorque(Thread):
         if self.segment is not None and frame.torque_segment != self.segment:
             self.reset(TorqueStatus.SEGMENT_CHANGED)
         self.segment = frame.torque_segment
-        result = self.estimator.update(frame.q, frame.dq, frame.q_source, frame.dq_source, frame.raw_torque,
-                                       predict=predict)
+        previous, sample = self.prepared_feedback
+        if frame is not previous:
+            sample = prepare_input(frame.q, frame.dq, frame.q_source, frame.dq_source, frame.raw_torque)
+            self.prepared_feedback = (frame, sample)
+        result = self.estimator.append_input(sample, predict=predict)
         if result is not None:
             # 第二项是电机侧实测减空载，取反得到环境作用于从端关节的力矩。
             estimate = TorqueEstimate(self.segment, tick_us, frame.timing.fb_seq, tuple(-result[1]))

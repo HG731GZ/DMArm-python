@@ -1,13 +1,16 @@
 """从端 UR5e 和固定夹钳的关节抗重力矩，支持单帧和整段轨迹。"""
 
-from math import cos, pi, sin
+from math import pi
+from pathlib import Path
+from threading import local
 
 import numpy as np
+import pinocchio as pin
 
 from . import AXES
 
 
-# UR 官方标准 DH 表，各行依次为 a（m）、d（m）、α（rad）、质量（kg）及本节 DH 系质心（m）。
+# 标准 DH 表供既有权重的参数校验及离线雅可比使用。各行为 a、d、α、质量及本节 DH 系质心。
 # https://www.universal-robots.com/developer/hardware-and-motion/robot-motion-dh-parameters/
 UR5E_LINKS = (
     (0.0,     0.1625,  pi / 2, 3.761, (0.0,    -0.02561,  0.00193)),
@@ -32,36 +35,42 @@ GRAVITY_PARAMETERS = {
 }
 
 
+def _load_model():
+    path = Path(__file__).resolve().parent / "ur_description" / "ur5e.urdf"
+    model = pin.buildModelFromUrdf(str(path))
+    model.gravity.linear = np.array(GRAVITY_BASE_M_S2)
+    # tool0 对应控制器的零偏置工具系，夹钳质心和质心惯量均在此系表达。
+    tool = model.frames[model.getFrameId("tool0", pin.BODY)]
+    xx, yy, zz, xy, xz, yz = GRIPPER_INERTIA_KG_M2
+    inertia = np.array(((xx, xy, xz), (xy, yy, yz), (xz, yz, zz)))
+    payload = pin.Inertia(GRIPPER_MASS_KG, np.array(GRIPPER_COM_M), inertia)
+    model.appendBodyToJoint(tool.parentJoint, payload, tool.placement)
+    return model
+
+
+_MODEL = _load_model()
+
+
+class _GravityWorkspace(local):
+    """各线程共享固定的刚体模型，各自复用可写的 Pinocchio Data。"""
+
+    def __init__(self):
+        self.data = _MODEL.createData()
+
+
+_workspace = _GravityWorkspace()
+
+
 def gravity_torque(q) -> np.ndarray:
     """按实际关节角（rad）计算各轴抵消重力所需的电机力矩（N·m），末维为 J1～J6。"""
     q = np.asarray(q, dtype=np.float64)
     if q.shape[-1:] != (AXES,):
         raise ValueError("关节角末维必须是 J1～J6")
-    transform = np.broadcast_to(np.eye(4), (*q.shape[:-1], 4, 4))
-    rotate_z = transform.copy()
-    origins, axes, first_moments = [], [], []
-    for joint, (a, d, alpha, mass, com) in enumerate(UR5E_LINKS):
-        # 标准 DH 的转动轴是上一坐标系的 Z 轴，质心在转动后的连杆坐标系中给出。
-        origins.append(transform[..., :3, 3])
-        axes.append(transform[..., :3, 2])
-        c, s = np.cos(q[..., joint]), np.sin(q[..., joint])
-        rotate_z[..., 0, 0] = rotate_z[..., 1, 1] = c
-        rotate_z[..., 1, 0] = s
-        rotate_z[..., 0, 1] = -s
-        fixed = np.array(((1, 0, 0, a), (0, cos(alpha), -sin(alpha), 0),
-                          (0, sin(alpha), cos(alpha), d), (0, 0, 0, 1)))
-        transform = transform @ rotate_z @ fixed
-        center = transform[..., :3, 3] + transform[..., :3, :3] @ com
-        first_moments.append(mass * center)
+    data = _workspace.data
+    if q.ndim == 1:
+        return pin.computeGeneralizedGravity(_MODEL, data, q)
 
-    mass = GRIPPER_MASS_KG
-    moment = mass * (transform[..., :3, 3] + transform[..., :3, :3] @ GRIPPER_COM_M)
-    upward = -np.asarray(GRAVITY_BASE_M_S2)
-    torque = np.empty_like(q)
-    for joint in reversed(range(AXES)):
-        # 累加该轴下游所有质量的一阶矩，再将抗重力对关节原点的力矩投影到转轴。
-        mass += UR5E_LINKS[joint][3]
-        moment += first_moments[joint]
-        about_joint = np.cross(moment - mass * origins[joint], upward)
-        torque[..., joint] = np.sum(axes[joint] * about_joint, axis=-1)
+    torque = np.empty(q.shape, dtype=np.float64)
+    for angles, output in zip(q.reshape(-1, AXES), torque.reshape(-1, AXES)):
+        output[:] = pin.computeGeneralizedGravity(_MODEL, data, angles)
     return torque
