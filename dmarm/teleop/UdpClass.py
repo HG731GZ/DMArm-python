@@ -6,7 +6,7 @@ from math import isfinite
 from secrets import randbelow
 import socket
 from threading import Event, Lock, Thread
-from time import monotonic, perf_counter, time
+from time import perf_counter, time
 
 from .SlaveTorque import SlaveTorque
 from .UdpEventLog import SocketEvent, UdpEventLog, now_us
@@ -20,7 +20,7 @@ def next_deadline(deadline, period):
 
 @dataclass(frozen=True)
 class MasterCommand:
-    sent_at: float  # 与反馈接收时刻同一单调时间轴，单位 s
+    sent_at: float  # 成功发送后的主端 QPC 时刻，单位 s
     q: tuple
 
 
@@ -39,7 +39,7 @@ class SlaveFrame:
     measured_torque: tuple  # 从端补偿实测关节力矩，按 J1～J6 排列，单位 N·m
     raw_torque: tuple
     grip: tuple
-    received: float
+    received: float  # 与 t4_us 同次采样的主端 QPC 时刻，单位 s
     wall_time: float
     generation: int
     timing: FeedbackTiming
@@ -98,6 +98,7 @@ class UdpClass(Thread):
         self.cmd_seq = 0
         self.commands = deque()
         self.stopping = Event()
+        self.overspeed_watch = None
         self.torque = SlaveTorque(self, torque_estimator) if torque_estimator is not None else None
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -116,14 +117,31 @@ class UdpClass(Thread):
             self.torque.start()
 
     def run(self):
+        try:
+            self.receive_frames()
+        finally:
+            with self.send_lock:
+                self.stopping.set()
+                self.sock.close()
+
+    def watch_overspeed(self, generation):
+        """关联当前 CAN 会话，同一 UDP 连接切换力反馈模式时保留原停机代次。"""
+        if self.overspeed_watch is None or self.overspeed_watch[0] is not generation:
+            self.overspeed_watch = generation, generation.value
+
+    @property
+    def overspeed_tripped(self):
+        watch = self.overspeed_watch
+        return watch is not None and watch[0].value != watch[1]
+
+    def receive_frames(self):
         generation = 0
         torque_segment = 0
-        while not self.stopping.is_set() and not self.error:
+        while not self.stopping.is_set() and not self.error and not self.overspeed_tripped:
             try:
                 data, source = self.sock.recvfrom(65535)
                 t4 = now_us()
-                # 旧控制接口以 monotonic 秒计算断流和预测，与新增的 QPC 整数列分别保存。
-                received, wall_time = monotonic(), time()
+                received, wall_time = t4 / 1_000_000, time()
             except socket.timeout:
                 continue
             except OSError as error:
@@ -173,8 +191,8 @@ class UdpClass(Thread):
 
     def fresh_feedback(self):
         frame = self.latest
-        if (frame and not self.stopping.is_set() and not self.error
-                and monotonic() - frame.received <= self.timeout):
+        if (frame and not self.stopping.is_set() and not self.error and not self.overspeed_tripped
+                and perf_counter() - frame.received <= self.timeout):
             return frame
         return None
 
@@ -206,13 +224,15 @@ class UdpClass(Thread):
             seq = self.cmd_seq + 1
             t1 = now_us()
             data = encode_master(payload, self.kind, session, seq, t1)
+            if self.overspeed_tripped:
+                return None
             try:
                 self.sock.sendto(data, self.peer)
             except OSError as error:
                 if self.log is not None:
                     self.log.record(SocketEvent("tx_error", t1, self.peer, data, str(error), session, seq))
                 raise
-            sent_at = monotonic()
+            sent_at = perf_counter()
             self.cmd_seq = seq
             self.tx += 1
             if self.log is not None:
@@ -236,6 +256,5 @@ class UdpClass(Thread):
         if self.torque is not None:
             self.torque.join()
         self.join()
-        self.sock.close()
         if self.log is not None:
             self.log.close()

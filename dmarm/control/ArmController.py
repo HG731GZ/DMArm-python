@@ -7,13 +7,7 @@ import numpy as np
 
 from .Robot_UR import Robot_UR
 from .FreeSpacePredictor import FreeSpacePredictor
-
-
-def six_values(name, values):
-    result = np.asarray(values, dtype=float)
-    if result.shape != (6,) or not np.isfinite(result).all():
-        raise ValueError(f"{name} 须按 J1～J6 填写六个有限值")
-    return result
+from .HybridFeedback import ReplayObservation, six_values
 
 
 class PredictionObservation(NamedTuple):
@@ -37,6 +31,7 @@ class PredictionObservation(NamedTuple):
 class ArmController:
     def __init__(self, home, gravity_gain, gravity_axes, *, arm_model, gravity_data,
                  force_stiffness, force_damping, force_velocity_filter_s, force_limit, replay_deadband, replay_gain,
+                 replay_release_gain, feedback_energy_capacity,
                  force_prediction_enabled, force_prediction_weight, free_space_parameters):
         self.home = six_values("预设角", home)
         self.arm_model = arm_model
@@ -49,6 +44,12 @@ class ArmController:
         self.force_limit = six_values("关节反馈力矩上限", force_limit)
         self.replay_deadband = six_values("从端外力回放死区", replay_deadband)
         self.replay_gain = six_values("从端外力回放增益", replay_gain)
+        if not 0 <= replay_release_gain <= 1:
+            raise ValueError("回撤时保留的回放比例须位于 0～1")
+        if not isfinite(feedback_energy_capacity) or feedback_energy_capacity < 0:
+            raise ValueError("反馈储能上限须为非负的有限焦耳数")
+        self.replay_release_gain = replay_release_gain
+        self.feedback_energy_capacity = feedback_energy_capacity
         self.stiffness_limits = tuple(zip(self.force_stiffness.tolist(), self.force_limit.tolist()))
         self.force_prediction_weight = six_values("预测位置补偿权重", force_prediction_weight)
         if (self.force_stiffness < 0).any() or (self.force_damping < 0).any() or (self.force_limit < 0).any():
@@ -148,8 +149,19 @@ class ArmController:
         joint_torque = self.force_stiffness * error + self.local_damping_torque
         return np.clip(joint_torque, -self.force_limit, self.force_limit) / Robot_UR.ratio
 
-    def replay_torque(self, external_torque):
-        """在从端 DH 关节侧扣除死区，保留环境施力方向，限幅后换算到主端电机侧。"""
+    def hybrid_feedback(self, estimate, feedback):
+        """用同一估计源帧的原始目标给出关节侧候选，主端速度取本地 CAN 采样。"""
+        external_torque = estimate.values
         excess = np.maximum(np.abs(external_torque) - self.replay_deadband, 0.0)
-        magnitude = np.minimum(excess * self.replay_gain, self.force_limit)
-        return np.sign(external_torque) * magnitude / Robot_UR.ratio
+        replay = np.sign(external_torque) * np.minimum(excess * self.replay_gain, self.force_limit)
+        tracking = estimate.tracking
+        error = np.asarray(tracking.error)
+        velocity = Robot_UR.joint_velocity(feedback)
+        impedance = np.clip(-self.force_stiffness * error - self.force_damping * velocity,
+                            -self.force_limit, self.force_limit)
+        unloading = (replay * velocity > 0) & (error * tracking.error_rate < 0)
+        release = np.where(unloading, self.replay_release_gain, 1.0)
+        weight = np.asarray(tracking.weight)
+        torque = (1 - weight) * release * replay + weight * impedance
+        return ReplayObservation(estimate.tick_us, estimate.fb_seq, tracking, tuple(replay),
+                                 tuple(impedance), tuple(release), tuple(torque))

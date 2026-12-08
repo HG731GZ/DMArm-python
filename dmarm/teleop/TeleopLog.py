@@ -53,8 +53,19 @@ MASTER_COLUMNS = (
 )
 TIMING_COLUMNS = (*FeedbackTiming._fields, "t4_us")
 ESTIMATE_COLUMNS = ("torque_estimate_tick_us", "torque_estimate_fb_seq", *joint_columns("slave", "external_torque_nm"))
+HYBRID_COLUMNS = (
+    "hybrid_estimate_tick_us", "hybrid_fb_seq",
+    *(name for field in ("source_tracking_error_rad", "source_tracking_rate_rad_s", "hybrid_impedance_weight",
+                         "hybrid_replay_nm", "hybrid_impedance_nm", "hybrid_release_gain", "hybrid_candidate_nm")
+      for name in joint_columns("master", field)),
+)
+ENERGY_COLUMNS = (
+    "energy_command_seq", "energy_estimate_tick_us", "energy_shadow", "energy_rounds", "energy_limited_rounds",
+    "energy_balance_j", "energy_scale", "energy_booked_work_j", "energy_removed_work_j",
+    *joint_columns("master", "energy_requested_nm"), *joint_columns("master", "energy_output_nm"),
+)
 CSV_COLUMNS = ("time_unix_s", "elapsed_s", *MASTER_COLUMNS, *SLAVE_COLUMNS, *TIMING_COLUMNS,
-               *ESTIMATE_COLUMNS, "torque_estimate_status")
+               *ESTIMATE_COLUMNS, "torque_estimate_status", *HYBRID_COLUMNS, *ENERGY_COLUMNS)
 
 
 class TeleopSample(NamedTuple):
@@ -131,6 +142,22 @@ class TeleopSample(NamedTuple):
         else:
             row.extend((self.estimate.tick_us, self.estimate.fb_seq, *self.estimate.values))
         row.append(int(self.torque_status) if self.torque_status is not None else None)
+        state = self.state
+        hybrid = state.hybrid if state is not None and state.streaming and not state.faulted else None
+        if hybrid is None:
+            row.extend((None,) * len(HYBRID_COLUMNS))
+        else:
+            row.extend((hybrid.tick_us, hybrid.fb_seq, *hybrid.tracking.error, *hybrid.tracking.error_rate,
+                        *hybrid.tracking.weight, *hybrid.replay, *hybrid.spring_damping,
+                        *hybrid.release_gain, *hybrid.torque))
+        energy = state.energy if state is not None and state.streaming and not state.faulted else None
+        if energy is None:
+            row.extend((None,) * len(ENERGY_COLUMNS))
+        else:
+            row.extend((energy.sequence, energy.estimate_tick_us, int(energy.shadow),
+                        energy.rounds, energy.limited_rounds, energy.balance_j, energy.scale,
+                        energy.booked_work_j, energy.removed_work_j,
+                        *(Robot_UR.ratio * energy.requested_feedback), *(Robot_UR.ratio * energy.feedback_torques)))
         return ["NULL" if value is None else value for value in row]
 
 

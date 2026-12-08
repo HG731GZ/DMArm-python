@@ -1,6 +1,7 @@
 """由收发进程独占的 CAN FD 会话、整批应答与失能确认。"""
 
 from contextlib import ExitStack
+from math import isfinite
 from struct import unpack
 from time import monotonic, perf_counter
 from typing import NamedTuple
@@ -12,6 +13,10 @@ from .zlgcan_win import WindowsCANFD
 
 class OperationInterrupted(Exception):
     """普通操作让出总线，以便处理操作员的停止请求。"""
+
+
+class JointOverspeed(ZlgError):
+    """重力补偿和力反馈同时输出时，主端关节实测速率越限。"""
 
 
 def uninterrupted():
@@ -43,6 +48,19 @@ class USBCANFD:
         self.tx = self.rx = self.failed = 0
         self.on_feedback = None
         self.log_frames = True  # 控制逐帧收发明细，设备状态和故障独立上报
+
+    def set_force_speed_limits(self, limits, motor_ratios):
+        if len(limits) != 6 or not all(isfinite(limit) and limit > 0 for limit in limits):
+            raise ValueError("力反馈关节限速须按 J1～J6 填写六个正的有限值（rad/s）")
+        self.force_speed_limits = tuple((limit, float(ratio)) for limit, ratio in zip(limits, motor_ratios, strict=True))
+
+    def check_force_speed(self, motor):
+        if motor.node == 7:
+            return
+        limit, ratio = self.force_speed_limits[motor.node - 1]
+        velocity = motor.feedback.velocity / ratio
+        if abs(velocity) > limit:
+            raise JointOverspeed(f"J{motor.node} 触发力反馈超速保护，实测 {velocity:+.5f} rad/s，限速 ±{limit:g} rad/s")
 
     def open(self, listen_only=True):
         with ExitStack() as resources:
@@ -83,7 +101,7 @@ class USBCANFD:
             raise ZlgError(f"FD 发送请求 {len(frames)} 帧，SDK 返回 {count}")
         return count
 
-    def receive(self, expected=None, log=None, *, wait_ms=0, limit=RX_BATCH):
+    def receive(self, expected=None, log=None, *, wait_ms=0, limit=RX_BATCH, check_feedback=None):
         replies = {}
         try:
             frames = self.backend.receive(wait_ms, limit)
@@ -104,14 +122,18 @@ class USBCANFD:
                                 timestamp_us=frame.timestamp)
             if kind is not None:
                 replies[motor.node, kind] = frame.data
-                if kind is Read.STATUS and self.on_feedback is not None:
-                    self.on_feedback(motor)
+                if kind is Read.STATUS:
+                    if check_feedback is not None:
+                        check_feedback(motor)
+                    if self.on_feedback is not None:
+                        self.on_feedback(motor)
         return replies
 
-    def exchange(self, frames, expected, checkpoint, log=None, *, disabling=False, queued=False, probe_tool=False):
+    def exchange(self, frames, expected, checkpoint, log=None, *, disabling=False, queued=False, probe_tool=False,
+                 check_feedback=None):
         """清理已到达的接收帧，发送一批，分别匹配这一批各节点的应答。"""
         try:
-            self.receive(log=log)
+            self.receive(log=log, check_feedback=check_feedback)
         except (ZlgError, OSError):
             # 接收侧故障时仍投递失能帧，由单独的状态查询确认结果。
             if disabling:
@@ -141,7 +163,7 @@ class USBCANFD:
                                f"发送返回后 {(perf_counter() - sent_at) * 1000:.1f} ms，"
                                f"尚待节点 {pending} 回包") from error
             # 由 SDK 在帧到达时唤醒。短等待使停发请求也能及时接管总线。
-            arrived = self.receive(expected, log, wait_ms=1, limit=len(missing))
+            arrived = self.receive(expected, log, wait_ms=1, limit=len(missing), check_feedback=check_feedback)
             replies.update(arrived)
             missing.difference_update(arrived)
             if not missing:
@@ -152,6 +174,9 @@ class USBCANFD:
             return replies
         self.failed += len(missing)
         detail = "、".join(f"ID {node} {kind.value}" for node, kind in sorted(missing))
+        if disabling:
+            log(f"失能帧应答超时（{detail}）")
+            return replies
         raise ZlgError(f"{detail}应答超时")
 
     def mark_tool_absent(self):
@@ -162,11 +187,12 @@ class USBCANFD:
         tool.feedback_at = 0.0
         tool.reset_velocity_filter()
 
-    def exchange_joint_feedback(self, frames, joint_expected, checkpoint, *, tool_requested, queued=False):
+    def exchange_joint_feedback(self, frames, joint_expected, checkpoint, *, tool_requested, queued=False,
+                                check_feedback=None):
         """六轴收齐即交付本轮，示教器可在后续轮次回包。"""
         if tool_requested and self.tool_query_at is None:
             self.tool_query_at = perf_counter()
-        replies = self.exchange(frames, joint_expected, checkpoint, queued=queued)
+        replies = self.exchange(frames, joint_expected, checkpoint, queued=queued, check_feedback=check_feedback)
         if self.tool_query_at is not None:
             if self.motors[7].feedback_at >= self.tool_query_at:
                 self.tool_query_at = None
@@ -223,7 +249,15 @@ class USBCANFD:
                 if kind is Read.MODE and self.motors[n].mode != value:
                     raise ZlgError(f"ID {n} 模式回读为 {self.motors[n].mode}，要求 {value}")
 
-    def disable_nodes(self, nodes, coherent, log):
+    def send_disable_frames(self, nodes, log):
+        frames = [(self.motors[n].command_id, b"\xff" * 7 + b"\xfd") for n in nodes]
+        try:
+            return self.exchange(frames, dict.fromkeys(nodes, Read.STATUS), uninterrupted, log, disabling=True)
+        except (ZlgError, OSError) as error:
+            log(f"节点 {list(nodes)} 失能帧收发失败（{error}）")
+            return {}
+
+    def disable_nodes(self, nodes, coherent, log, *, batch=False):
         """给每个目标投递失能，并用单独的状态回读确认。"""
         verified, uncertain = set(), set()
         queue_error = ""
@@ -232,7 +266,11 @@ class USBCANFD:
         except (ZlgError, OSError) as error:
             queue_error = str(error)
             log(queue_error)
-        for node in sorted(nodes):
+        # 超速时先整批直发已知模式的失能帧，任一节点的回读都在整批下发之后。
+        ordered = sorted(nodes)
+        batched = [n for n in ordered if batch and coherent and self.motors[n].mode in (1, 2, 3, 4)]
+        batch_replies = self.send_disable_frames(batched, log) if batched else {}
+        for node in ordered:
             motor = self.motors[node]
             try:
                 if not coherent or motor.mode not in (1, 2, 3, 4):
@@ -241,13 +279,7 @@ class USBCANFD:
                         raise ZlgError("示教器未应答")
                     if mode not in (1, 2, 3, 4):
                         raise ZlgError(f"ID {node} 模式寄存器值 {mode} 未识别")
-                acknowledged = True
-                try:
-                    self.exchange([(motor.command_id, b"\xff" * 7 + b"\xfd")], {node: Read.STATUS},
-                                  uninterrupted, log, disabling=True)
-                except (ZlgError, OSError) as error:
-                    acknowledged = False
-                    log(f"ID {node} 失能帧：{error}")
+                replies = batch_replies if node in batched else self.send_disable_frames((node,), log)
                 fb = self.read(node, Read.STATUS, uninterrupted, log, optional_tool=node == 7)
                 if fb is None:
                     raise ZlgError("示教器未应答")
@@ -257,7 +289,7 @@ class USBCANFD:
                 uncertain.add(node)
                 log(f"ID {node} 失能未确认：{error}")
             else:
-                if acknowledged:
+                if (node, Read.STATUS) in replies:
                     verified.add(node)
                 log(f"ID {node} 失能已回读 0")
         return DisableResult(frozenset(nodes), frozenset(verified), frozenset(uncertain), queue_error)

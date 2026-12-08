@@ -36,7 +36,7 @@ SLAVE_TORQUE_MODEL = PROJECT_DIR / "config" / "gravity_residual_udp_200hz.onnx" 
 TELEOP_LOG_ENABLED = True  # 遥操作时等从端开启跟随后自动记录 CSV，设为 False 时可用按钮手动记录
 POSE_PERIOD_S = 0.10  # 连续读取失能姿态的轮间隔，单位 s
 UI_REFRESH_MS = 10  # 界面快照刷新间隔，单位 ms
-POSE_DISPLAY_MS = 50  # 主从姿态图、从端关节表及 UDP 统计的显示间隔，单位 ms
+POSE_DISPLAY_MS = 50  # 主从姿态图、关节表、电机反馈及 UDP 统计的显示间隔，单位 ms
 ARM_MODEL_URDF = PROJECT_DIR / "ur_master_arm" / "ur_master_arm.urdf"  # 主从共用的实体模型入口
 SLAVE_MODEL_OPACITY = 0.40  # 从端模型不透明度，无量纲，0 为全透明，1 为实心
 PYTHON_SWITCH_INTERVAL_S = 0.00025  # 主进程中控制、UDP、日志和界面线程的切换间隔，单位 s
@@ -55,6 +55,7 @@ FRICTION_RISE_TIME_S = 0.020  # 助力上升一个 Tₛ 所需的最短时间，
 FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m
 
 FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0 会关闭力反馈并禁用按钮
+FORCE_FEEDBACK_SPEED_LIMIT_RAD_S = (1.0, 1.0, 1.0, 2.0, 2.0, 2.0)  # 重力补偿加力反馈时 J1～J6 的关节速率上限，单位 rad/s
 # J1～J6 反馈先合成弹簧和阻尼，再按关节侧上限限幅。
 FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD = (40.0, 40.0, 40.0, 15.0, 15.0, 15.0)  # 关节刚度，单位 N·m/rad
 FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD = (0.10, 0.10, 0.10, 0.05, 0.05, 0.05)  # 主端本地阻尼，力矩为负系数乘实测关节速度，单位 N·m·s/rad
@@ -62,9 +63,17 @@ FORCE_FEEDBACK_MAX_AGE_S = 0.05  # 主端六轴反馈和从端外力回放源采
 FORCE_FEEDBACK_VELOCITY_FILTER_S = 0.010  # 日志中速度差的一阶低通时间常数，单位 s；本地阻尼直接使用主端实测速度
 # J1～J6 阻抗与外力回放共用的关节侧对称上限，单位 N·m；0 关闭该轴力反馈。
 FORCE_FEEDBACK_LIMIT_NM = (6, 6, 6, 2, 2, 2)
-# 按 2026-12-07 19:22 遥操作日志标定，取值依据见 logs/字段说明.md。
-TORQUE_REPLAY_DEADBAND_NM = (5.4, 3.0, 5.8, 1.8, 1.5, 1.5)  # J1～J6 从端外力矩死区半宽，单位 N·m
-TORQUE_REPLAY_GAIN = (0.20,) * 3 + (0.28,) * 3  # J1～J3、J4～J6 各共用一个死区外缩放增益，无量纲
+# 四轮空载留出数据的环境力矩中位数和扣零后绝对值 P99，单位 N·m。手动空载置零可替换零点。
+TORQUE_REPLAY_ZERO_NM = (0.178036, -0.261825, 0.203832, 0.066970, -0.145200, 0.067622)
+TORQUE_REPLAY_DEADBAND_NM = (3.804025, 2.922867, 4.494181, 1.620183, 1.127949, 1.077468)
+TORQUE_REPLAY_GAIN = (6 / 24, 6 / 32, 6 / 24, 2 / 12, 2 / 12, 2 / 12)  # 主从端逐轴力矩上限之比，无量纲
+# 二十轮空载训练的 |原始目标角－从端实际角|，从 P99 到最大值逐渐切为弹簧，单位 rad。
+HYBRID_ANGLE_START_RAD = (0.042822993, 0.026934183, 0.046808408, 0.021116972, 0.024115957, 0.029742639)
+HYBRID_ANGLE_FULL_RAD = (0.062019628, 0.077006816, 0.063842319, 0.047292060, 0.046217850, 0.047010011)
+HYBRID_RELEASE_GAIN = 0.5  # 回放对主端做正功且原始目标跟踪偏差缩小时保留的回放比例，1 表示完整保留
+# 主端反馈端口的最大可回送储能，单位 J。初始为零，上限取六轴弹簧在各自过渡起点的总势能。
+FEEDBACK_ENERGY_CAPACITY_J = sum(0.5 * k * e**2 for k, e in
+                                 zip(FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD, HYBRID_ANGLE_START_RAD))
 
 UR_HOME_RAD = (-pi/2, -pi/2, -pi/2, -pi/2, pi/2, 0)  # DH 预设关节角，单位 rad
 PV_SPEED_LIMIT_RAD_S = 0.5  # PV 位置指令的速度上限，单位 rad/s
@@ -101,12 +110,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.display_data = self.arm_model.model.createData()
         ui.armView.set_model(ARM_MODEL_URDF, self.arm_model.assembly, SLAVE_MODEL_OPACITY)
         self.last_feedback = None
+        self.display_state = None
         self.worker = None
         self.udp = None
         self.last_session_ids = {}
         self.displayed_frame = None
         self.displayed_torque = None
-        self.torque_estimator = MasterTorqueEstimator(SLAVE_TORQUE_MODEL)
+        self.torque_estimator = MasterTorqueEstimator(SLAVE_TORQUE_MODEL, angle_start=HYBRID_ANGLE_START_RAD,
+                                                      angle_full=HYBRID_ANGLE_FULL_RAD, free_zero=TORQUE_REPLAY_ZERO_NM)
         self.drawn_models = (None, None)
         self.closing_window = False
         ui.channelLabel.setText(f"设备 {CANFD_DEVICE_INDEX}  /  通道 {CANFD_CHANNEL_INDEX}  ·  1 / 5 Mbit/s")
@@ -121,6 +132,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
         self.display_timer = QtCore.QTimer(self, interval=POSE_DISPLAY_MS)
+        self.display_timer.timeout.connect(self.refresh_master_display)
         self.display_timer.timeout.connect(self.refresh_pose_display)
         self.display_timer.start()
         ui.udpButton.clicked.connect(self.toggle_udp)
@@ -288,9 +300,10 @@ class MainWindow(QtWidgets.QMainWindow):
             with QtCore.QSignalBlocker(self.ui.publishMaster):
                 self.ui.publishMaster.setChecked(publishing)
         link = self.udp
-        if link and link.error:
+        if link and (link.overspeed_tripped or link.error):
+            reason = "关节超速保护已关闭 UDP" if link.overspeed_tripped else link.error
             self.close_udp()
-            self.ui.udpStatus.setText(link.error)
+            self.ui.udpStatus.setText(reason)
             return
         publish_ready = bool(link and self.publisher.master_ready(state))
         active = bool(state and state.remote_action)
@@ -363,6 +376,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def open_device(self):
         try:
             bus = create_can_bus()
+            bus.device.set_force_speed_limits(FORCE_FEEDBACK_SPEED_LIMIT_RAD_S, Robot_UR.ratio)
             controller = ArmController(UR_HOME_RAD, GRAVITY_GAIN, GRAVITY_AXES,
                                        arm_model=self.arm_model, gravity_data=self.arm_model.model.createData(),
                                        force_stiffness=FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD,
@@ -370,6 +384,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                        force_velocity_filter_s=FORCE_FEEDBACK_VELOCITY_FILTER_S,
                                        force_limit=FORCE_FEEDBACK_LIMIT_NM,
                                        replay_deadband=TORQUE_REPLAY_DEADBAND_NM, replay_gain=TORQUE_REPLAY_GAIN,
+                                       replay_release_gain=HYBRID_RELEASE_GAIN,
+                                       feedback_energy_capacity=FEEDBACK_ENERGY_CAPACITY_J,
                                        force_prediction_enabled=self.prediction_config.enabled,
                                        force_prediction_weight=self.prediction_config.position_weight,
                                        free_space_parameters=self.prediction_model)
@@ -402,14 +418,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self.friction_dialog.update_state(None)
             return
         state, messages = worker.snapshot()
+        self.display_state = state
         self.refresh_udp(state)
         self.friction_dialog.update_state(state)
         if messages:
             self.ui.frameLog.appendPlainText("\n".join(messages))
-        feedback = state.motors if state.opened and not state.faulted else (("—", None),) * len(ALL)
-        if feedback != self.last_feedback:
-            self.show_feedback(feedback)
-            self.last_feedback = feedback
         self.ui.rxCount.setText(f"TX {state.tx}  RX {state.rx}  失败 {state.failed}")
         self.ui.controlStatus.setText(
             f"周期 {state.cycles} 次 · {state.hz:.1f} Hz  |  {state.message}")
@@ -451,12 +464,9 @@ class MainWindow(QtWidgets.QMainWindow):
         ui.homeButton.setEnabled(six_active)
         for button in (ui.toolMitButton, ui.toolPvtButton):
             button.setEnabled(idle and 7 in state.verified)
-        for node, button, mode, value in zip(JOINTS, self.lock_buttons, modes, state.commands):
+        for node, button, mode in zip(JOINTS, self.lock_buttons, modes):
             button.setEnabled(powered and mode in ("MIT", "PV"))
             button.setText(f"J{node} 释放" if mode == "PV" and node in state.owned else f"J{node} 锁定")
-            unit = "rad" if mode == "PV" else "N·m"
-            item = ui.anglesTable.item(node - 1, 5)
-            item.setText("—" if value is None else f"{value:.3f} {unit}")
         if alive and state.uncertain:
             ui.deviceStatus.setText("失能未确认")
         elif state.faulted:
@@ -470,8 +480,23 @@ class MainWindow(QtWidgets.QMainWindow):
         if not alive:
             worker.join()
             self.worker = None
+            self.display_state = None
             if self.closing_window:
                 QtCore.QTimer.singleShot(0, self.close)
+
+    def refresh_master_display(self):
+        state = self.display_state
+        available = state is not None and state.opened and not state.faulted
+        feedback = state.motors if available else (("—", None),) * len(ALL)
+        if not available and feedback == self.last_feedback:
+            return
+        if feedback != self.last_feedback:
+            self.show_feedback(feedback)
+            self.last_feedback = feedback
+        commands = state.commands if available else (None,) * len(JOINTS)
+        for node, (mode, _), value in zip(JOINTS, feedback, commands):
+            unit = "rad" if mode == "PV" else "N·m"
+            self.ui.anglesTable.item(node - 1, 5).setText("—" if value is None else f"{value:.3f} {unit}")
 
     def show_feedback(self, motors):
         joints = [fb for _, fb in motors[:6]]

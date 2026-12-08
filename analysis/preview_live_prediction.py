@@ -65,6 +65,8 @@ def main():
                         force_velocity_filter_s=settings.FORCE_FEEDBACK_VELOCITY_FILTER_S,
                         force_limit=settings.FORCE_FEEDBACK_LIMIT_NM,
                         replay_deadband=settings.TORQUE_REPLAY_DEADBAND_NM, replay_gain=settings.TORQUE_REPLAY_GAIN,
+                        replay_release_gain=settings.HYBRID_RELEASE_GAIN,
+                        feedback_energy_capacity=settings.FEEDBACK_ENERGY_CAPACITY_J,
                         force_prediction_enabled=args.prediction, force_prediction_weight=args.weight,
                         free_space_parameters=p)
     t = raw["elapsed_s"]
@@ -133,7 +135,7 @@ def main():
             force_mode = ForceMode.IMPEDANCE if src["master_force_feedback_on"] == "1" else None
             if src.get("master_torque_replay_on") == "1":
                 force_mode = ForceMode.REPLAY
-            state = SimpleNamespace(opened=True, faulted=False,
+            state = SimpleNamespace(opened=True, streaming=True, faulted=False, hybrid=None, energy=None,
                 feedback_at=float(now - raw["master_feedback_max_age_ms"][k] / 1000),
                 cycles=int(raw["master_can_cycle"][k]), force_mode=force_mode,
                 motors=tuple(("MIT", fb) for fb in (*feedback, grip)),

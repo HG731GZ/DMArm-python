@@ -272,9 +272,19 @@ class DMMotor:
             code += 1
         return max(self.min_torque_code, min(self.max_torque_code, code))
 
+    def feedback_target_code(self, base, total, feedback_limit):
+        """将候选总指令编码，连同总限幅后的码差也限制在本轴反馈上限内。"""
+        max_delta = floor(feedback_limit * 4095 / (2 * self.max_torque))
+        return max(base - max_delta, min(base + max_delta, self.torque_code(total)))
+
     @staticmethod
     def payload_torque_code(payload):
         return ((payload[6] & 15) << 8) | payload[7]
+
+    @staticmethod
+    def with_torque_code(payload, code):
+        """只替换 MIT 帧末尾的十二位力矩，保留位置、速度和增益字段。"""
+        return payload[:6] + bytes(((payload[6] & 0xf0) | (code >> 8), code & 0xff))
 
     def torque_value(self, code):
         """按 MIT 指令量程还原实际下发的 12 位力矩字段。"""

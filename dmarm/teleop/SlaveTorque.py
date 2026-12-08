@@ -10,17 +10,20 @@ from typing import NamedTuple
 from JointTorqueIdentification import PERIOD_US
 from JointTorqueIdentification.history import TorqueHistory, prepare_input
 from dmarm.WinCycleTimer import WinCycleTimer
+from dmarm.control.HybridFeedback import SourceTracking, TrackingWindow, six_values
 from .UdpEventLog import now_us
 
 
 class MasterTorqueEstimator(TorqueHistory):
-    def __init__(self, path):
+    def __init__(self, path, *, angle_start, angle_full, free_zero):
         import onnxruntime as ort
 
         options = ort.SessionOptions()
         options.intra_op_num_threads = options.inter_op_num_threads = 1
         self.session = ort.InferenceSession(path.read_bytes(), options, providers=["CPUExecutionProvider"])
         super().__init__(self.session.get_inputs()[0].shape[1])
+        self.angle_start, self.angle_full = angle_start, angle_full
+        self.free_zero = tuple(six_values("空载外力矩零点", free_zero))
 
     def predict_residual(self, window):
         return self.session.run(["free_residual_nm"], {"frames": window})[0][0]
@@ -32,6 +35,7 @@ class TorqueEstimate(NamedTuple):
     fb_seq: int
     values: tuple
     input_at: float  # 该拍实际状态和控制参考中较早的采样时刻，折算到主端 QPC 秒
+    tracking: SourceTracking
 
 
 class TorqueStatus(IntEnum):
@@ -49,15 +53,17 @@ class SlaveTorque(Thread):
         self.output = (None, TorqueStatus.START)
         self.unloaded_baseline = None
         self.frames = deque()
+        self.tracking = TrackingWindow(estimator.angle_start, estimator.angle_full, estimator.window_size)
         self.prepared_feedback = (None, None)
         self.lock = Lock()
 
     def received(self, frame):
         """缓存已接收的业务包，保留整窗和窗首之前的最后一帧。"""
         cutoff = frame.t4_us - self.estimator.window_size * PERIOD_US
+        motion = self.tracking.update(frame) if frame.has_torque_inputs else None
         with self.lock:
-            self.frames.append(frame)
-            while len(self.frames) > 1 and self.frames[1].t4_us <= cutoff:
+            self.frames.append((frame, motion))
+            while len(self.frames) > 1 and self.frames[1][0].t4_us <= cutoff:
                 self.frames.popleft()
 
     def reset(self, reason):
@@ -66,7 +72,7 @@ class SlaveTorque(Thread):
         self.segment = None
         self.output = (None, reason)
 
-    def sample(self, frame, tick_us, predict):
+    def sample(self, frame, motion, tick_us, predict):
         if (frame is None or tick_us - frame.t4_us > self.link.timeout * 1_000_000
                 or not frame.has_torque_inputs):
             self.reset(TorqueStatus.INVALID_INPUT)
@@ -88,7 +94,7 @@ class SlaveTorque(Thread):
             timing = frame.timing
             # 重复发布或重复推理时，保留源采样已经经过的时间，供回放限制指令有效期。
             age_us = timing.t3_us - min(timing.t_state_us, timing.t_control_us)
-            estimate = TorqueEstimate(self.segment, tick_us, timing.fb_seq, values, (frame.t4_us - age_us) / 1e6)
+            estimate = TorqueEstimate(self.segment, tick_us, timing.fb_seq, values, (frame.t4_us - age_us) / 1e6, motion)
             self.output = (estimate, TorqueStatus.READY)
 
     def raw_snapshot(self):
@@ -113,8 +119,10 @@ class SlaveTorque(Thread):
     def snapshot(self):
         frame, estimate, status = self.raw_snapshot()
         baseline = self.unloaded_baseline
-        if estimate is not None and baseline is not None and baseline[0] == frame.timing.slave_session:
-            values = tuple(value - zero for value, zero in zip(estimate.values, baseline[1]))
+        if estimate is not None:
+            zero = (baseline[1] if baseline is not None and baseline[0] == frame.timing.slave_session
+                    else self.estimator.free_zero)
+            values = tuple(value - offset for value, offset in zip(estimate.values, zero))
             estimate = estimate._replace(values=values)
         return frame, estimate, status
 
@@ -128,13 +136,13 @@ class SlaveTorque(Thread):
             first = max(deadline, last - (self.estimator.window_size - 1) * PERIOD_US)
             slots = []
             for tick in range(first, last + 1, PERIOD_US):
-                while len(self.frames) > 1 and self.frames[1].t4_us <= tick:
+                while len(self.frames) > 1 and self.frames[1][0].t4_us <= tick:
                     self.frames.popleft()
-                frame = self.frames[0] if self.frames and self.frames[0].t4_us <= tick else None
-                slots.append((tick, frame))
+                pair = self.frames[0] if self.frames and self.frames[0][0].t4_us <= tick else (None, None)
+                slots.append((tick, *pair))
         # 最多补满整个窗口，旧样本自然移出；补算期间仍可读取同段的上一份估计。
-        for tick, frame in slots:
-            self.sample(frame, tick, predict=(tick == last))
+        for tick, frame, motion in slots:
+            self.sample(frame, motion, tick, predict=(tick == last))
         return last + PERIOD_US
 
     def run(self):

@@ -10,7 +10,8 @@ from typing import NamedTuple
 
 from dmarm.WinCycleTimer import WinCycleTimer
 from .DMMotor import Feedback, MODE_NAMES, Read
-from .USBCANFD import DisableResult, OperationInterrupted
+from .FeedbackEnergy import EMPTY_PORT_IMAGE, PORT_IMAGE, EnergyObservation, FeedbackEnergy, FeedbackPort
+from .USBCANFD import DisableResult, JointOverspeed, OperationInterrupted
 from .zlgcan import ZlgError
 
 
@@ -20,6 +21,12 @@ class CycleCommand(NamedTuple):
     expires_at: float
     submitted_at: float
     targets: tuple  # 节点、已确认模式和已编码的 CAN FD 帧
+    port: FeedbackPort | None = None
+
+    @property
+    def force_feedback_on(self):
+        """仅实际下发的力反馈启用关节限速，影子端口只记录候选力矩。"""
+        return self.port is not None and self.port.shadow_codes is None
 
 
 class CanProcessLost(RuntimeError):
@@ -29,7 +36,8 @@ class CanProcessLost(RuntimeError):
 # 一份快照同时携带指令序号、真实整轮计数、收发计数以及七个节点的模式和反馈。
 HEADER = Struct("<QQdQQQ??")
 MOTOR = Struct("<B?4d3B3H2dQd")
-IMAGE_SIZE = HEADER.size + 7 * MOTOR.size
+PORT_OFFSET = HEADER.size + 7 * MOTOR.size
+IMAGE_SIZE = PORT_OFFSET + PORT_IMAGE.size
 # 标定采样保留实际 CAN 轮号、节点、单调接收时刻及该节点的原始反馈帧。
 CAPTURED_FEEDBACK = Struct("<QBd8s")
 
@@ -44,6 +52,8 @@ class LatestFeedback:
     def __init__(self, context):
         self.data = context.RawArray("c", IMAGE_SIZE)
         self.lock = context.Lock()
+        # 仅 CAN 进程递增。UDP 会话直接读取代次，停发无需等待电机失能回读。
+        self.overspeed_generation = context.RawValue("I", 0)
 
     def publish(self, image):
         # 读端复制上一批时跳过此次覆盖，CAN 立即继续下一轮。
@@ -79,6 +89,8 @@ class CanSession:
         self.owned = set()
         self.streaming = False
         self.coherent = True
+        self.energy = FeedbackEnergy()
+        self.shadow_energy = FeedbackEnergy()
 
     def image(self):
         bus = self.bus
@@ -88,10 +100,15 @@ class CanSession:
             fb = motor.feedback
             parts.append(MOTOR.pack(motor.mode or 0, fb is not None, motor.feedback_at,
                                     *(fb if fb is not None else (0,) * len(Feedback._fields))))
+        port = self.energy.observation or self.shadow_energy.observation
+        parts.append(port.pack() if port is not None else EMPTY_PORT_IMAGE)
         return b"".join(parts)
 
     def reply(self, status, value, logs=(), image=None):
         self.connection.send((status, value, image if image is not None else self.image(), logs))
+
+    def reply_error(self, error, logs=()):
+        self.reply("overspeed" if isinstance(error, JointOverspeed) else "error", str(error), logs)
 
     def check_epoch(self):
         if self.request_epoch != self.epoch.value:
@@ -133,6 +150,13 @@ class CanSession:
         self.sequence = command.sequence
         self.joint_frames = tuple(frame for node, _, frame in command.targets if node != 7)
         self.all_frames = tuple(frame for _, _, frame in command.targets)
+        if command.port is not None and (tuple(node for node, mode, _ in command.targets if node != 7 and mode == 1)
+                                          != (1, 2, 3, 4, 5, 6) or len(command.port.base_codes) != 6):
+            raise ZlgError("反馈能量端口需要六轴 MIT 批次和六个补偿基准码")
+        if command.force_feedback_on:
+            # 首批力反馈下发前也要核对当前六轴，已超速时直接失能。
+            for node in self.joint_expected:
+                self.bus.check_force_speed(self.bus.motors[node])
         self.check_cycle("接管新指令时")
 
     def exchange_cycle(self):
@@ -141,16 +165,34 @@ class CanSession:
         with_tool = 7 in self.expected and (not self.joint_frames or tool_due)
         frames = self.all_frames if with_tool else self.joint_frames
         sent = perf_counter()
+        port = self.active.port
+        observer = check_speed = None
+        if self.active.force_feedback_on:
+            observer = self.energy
+            check_speed = self.bus.check_force_speed
+        elif port is not None and sent < port.valid_until:
+            observer = self.shadow_energy
+        before = None
+        if observer is not None or self.energy.previous is not None:
+            joints = tuple(self.bus.motors[n] for n in range(1, 7))
+            if self.energy.previous is not None and observer is not self.energy:
+                before = tuple(m.feedback.position for m in joints)
+            if observer is not None:
+                guarded, packet = observer.prepare(frames, joints, port, min(self.guard_until, port.valid_until) - sent)
+                if observer is self.energy:
+                    frames = guarded
         if self.joint_expected and 7 in self.expected:
             expected = self.joint_expected
             replies = self.bus.exchange_joint_feedback(frames, expected, self.check_cycle,
-                                                       tool_requested=with_tool, queued=self.queued)
+                                                       tool_requested=with_tool, queued=self.queued,
+                                                       check_feedback=check_speed)
             tool_fb = self.bus.motors[7].feedback
             if self.bus.tool_present and tool_fb is not None and tool_fb.status != 1:
                 raise ZlgError(f"ID 7 反馈退出使能：{tool_fb.status_text}")
         else:
             expected = self.expected
-            replies = self.bus.exchange(frames, expected, self.check_cycle, queued=self.queued)
+            replies = self.bus.exchange(frames, expected, self.check_cycle, queued=self.queued,
+                                        check_feedback=check_speed)
         finished = perf_counter()
         try:
             self.check_cycle("本轮回包已收齐")
@@ -161,6 +203,12 @@ class CanSession:
             fb = self.bus.motors[node].feedback
             if fb.status != 1:
                 raise ZlgError(f"ID {node} 反馈退出使能：{fb.status_text}")
+        if observer is not None:
+            observer.confirm(packet, joints, self.active)
+        if before is not None:
+            self.energy.withdraw(before, joints)
+        if observer is not self.shadow_energy and self.shadow_energy.previous is not None:
+            self.shadow_energy.clear()
         self.rounds += 1
         self.cycles += 1
         if self.captured_frames is not None and self.capture_from <= sent < self.capture_until:
@@ -174,22 +222,29 @@ class CanSession:
         self.next_send = finished + self.delay
         return with_tool and (7, Read.STATUS) in replies
 
-    def disarm(self, nodes, coherent, log):
-        result = self.bus.disable_nodes(nodes, coherent, log)
+    def disarm(self, nodes, coherent, log, *, batch=False):
+        result = self.bus.disable_nodes(nodes, coherent, log, batch=batch)
         self.owned.difference_update(result.nodes - result.uncertain)
         return result
 
     def stop_on_error(self, error):
+        overspeed = isinstance(error, JointOverspeed)
+        if overspeed:
+            self.latest.overspeed_generation.value += 1
+        self.energy.clear()
+        self.shadow_energy.clear()
         self.active = None
         self.guard_until = None
         self.streaming = False
         logs = []
-        result = self.disarm(self.owned.copy(), self.coherent, logs.append)
-        self.trip = str(error), result, logs
+        result = self.disarm(self.owned.copy(), self.coherent, logs.append, batch=overspeed)
+        self.trip = error, result, logs
 
     def start_cycles(self, queued, nodes, capture_window=None):
         """启动原有整批周期。标定时在同一收发时钟上划出静置段和记录段。"""
         self.queued = queued
+        self.energy.clear()
+        self.shadow_energy.clear()
         self.nodes = tuple(sorted(nodes))
         self.expected = dict.fromkeys(self.nodes, Read.STATUS)
         self.joint_expected = {n: Read.STATUS for n in self.nodes if n != 7}
@@ -214,10 +269,10 @@ class CanSession:
         self.guard_until = None
         if self.trip is None:
             return self.disarm(nodes, coherent, logs.append)
-        # 独立进程已在超龄或总线错误当拍执行失能，直接交回该次回读。
+        # 独立进程已在触发停机当拍执行失能，直接交回该次回读。
         reason, result, messages = self.trip
         self.trip = None
-        logs.extend((reason, *messages))
+        logs.extend((str(reason), *messages))
         remaining = nodes - result.nodes
         if remaining:
             extra = self.disarm(remaining, coherent, logs.append)
@@ -238,7 +293,7 @@ class CanSession:
             frames, self.captured_frames = self.captured_frames, None
             return frames
         if self.trip is not None:
-            raise ZlgError(self.trip[0])
+            raise self.trip[0]
         self.check_epoch()
         if op == "adopt":
             self.owned.update(args[0])
@@ -291,7 +346,7 @@ class CanSession:
                 # 首批、换模及中断交接期间也受控，控制端停顿不能让旧输出无限保留。
                 remaining = self.guard_until - perf_counter()
                 if remaining <= 0:
-                    self.stop_on_error("控制指令交接超时，停止周期发送")
+                    self.stop_on_error(ZlgError("控制指令交接超时，停止周期发送"))
                     continue
                 if not self.connection.poll(remaining):
                     continue
@@ -307,7 +362,7 @@ class CanSession:
                     except OperationInterrupted:
                         self.reply("interrupted", None, logs)
                     except (ZlgError, OSError, AttributeError) as error:
-                        self.reply("error", str(error), logs)
+                        self.reply_error(error, logs)
                     else:
                         self.reply("ok", value, logs)
                     if op == "close":
@@ -320,7 +375,7 @@ class CanSession:
                 command = None
             try:
                 if self.trip is not None:
-                    self.reply("error", self.trip[0])
+                    self.reply_error(self.trip[0])
                     awaiting = False
                     continue
                 if command is not None:
@@ -345,13 +400,15 @@ class CanSession:
                     self.reply("ok", with_tool, image=image)
             except OperationInterrupted:
                 self.active = completed = None
+                self.energy.clear()
+                self.shadow_energy.clear()
                 if awaiting and needs_reply:
                     self.reply("interrupted", None)
             except (ZlgError, OSError) as error:
                 completed = None
                 self.stop_on_error(error)
                 if awaiting and needs_reply:
-                    self.reply("error", self.trip[0])
+                    self.reply_error(self.trip[0])
             awaiting = False
 
 
@@ -399,6 +456,7 @@ class CanProcessBus:
         self.epoch = self.context.RawValue("I", 0)
         self.generation = self.sequence = self.applied = 0
         self.submitted = self.confirmed = None
+        self.energy_observation = None
         self.started = False
         self.tool_present = device.tool_present
         self.process = None
@@ -413,6 +471,7 @@ class CanProcessBus:
          self.started, self.tool_present) = HEADER.unpack_from(image)
         for motor, record in zip(self.motors.values(), motor_records(image)):
             motor.mode, motor.feedback, motor.feedback_at = record
+        self.energy_observation = EnergyObservation.unpack(image, PORT_OFFSET)
         return seq
 
     def latest_motion(self, after_cycle):
@@ -425,7 +484,8 @@ class CanProcessBus:
             return None
         for command in (self.submitted, self.confirmed):
             if command is not None and command.sequence == seq and perf_counter() < command.expires_at:
-                return command, cycles, hz, tx, rx, failed, tool_present, tuple(motor_records(image))
+                return (command, cycles, hz, tx, rx, failed, tool_present, tuple(motor_records(image)),
+                        EnergyObservation.unpack(image, PORT_OFFSET))
         return None
 
     def refresh_latest(self):
@@ -471,6 +531,8 @@ class CanProcessBus:
                 log(message)
         if status == "interrupted":
             raise OperationInterrupted()
+        if status == "overspeed":
+            raise JointOverspeed(value)
         if status == "error":
             raise ZlgError(value)
         if op == "cycle":
@@ -540,10 +602,10 @@ class CanProcessBus:
         data = bytes([0xFF] * 7 + [code])
         self.exchange([(self.motors[node].command_id, data)], {node: Read.STATUS}, checkpoint, log)
 
-    def cycle(self, targets, sampled_at, expires_at, wait_applied):
+    def cycle(self, targets, sampled_at, expires_at, wait_applied, port=None):
         self.sequence += 1
         frames = tuple((n, self.motors[n].mode, frame) for n, frame in sorted(targets.items()))
-        command = CycleCommand(self.sequence, sampled_at, expires_at, perf_counter(), frames)
+        command = CycleCommand(self.sequence, sampled_at, expires_at, perf_counter(), frames, port)
         previous, self.submitted = self.submitted, command
         with_tool = self.request("cycle", (command, wait_applied))
         self.confirmed = command if self.applied == command.sequence else previous

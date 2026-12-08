@@ -8,11 +8,14 @@ from threading import Condition, Thread
 from time import monotonic, perf_counter
 
 from dmarm.control.ArmController import PredictionObservation
+from dmarm.control.HybridFeedback import ReplayObservation
+from dmarm.control.Robot_UR import Robot_UR
 from dmarm.control.FrictionCompensation import FrictionDecision
 from dmarm.control.FrictionTuningLog import FrictionTuningSample
 from .CanProcess import CanProcessLost
 from .DMMotor import MODE_NAMES, Read
-from .USBCANFD import OperationInterrupted
+from .FeedbackEnergy import EnergyObservation, FeedbackPort
+from .USBCANFD import JointOverspeed, OperationInterrupted
 from .zlgcan import ZlgError
 
 JOINTS = tuple(range(1, 7))
@@ -23,7 +26,7 @@ PRIORITY = {"stop": 1, "disable": 2, "disable_all": 3, "close": 4}
 
 class ForceMode(Enum):
     IMPEDANCE = "阻抗力反馈"
-    REPLAY = "从端外力回放"
+    REPLAY = "混合力反馈"
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,8 @@ class Snapshot:
     force_prediction_enabled: bool
     force_prediction_weight: tuple[float, ...] | None
     prediction: PredictionObservation | None
+    hybrid: ReplayObservation | None
+    energy: EnergyObservation | None
     joint_sample_at: float
     command_until: float
     commands: tuple
@@ -122,6 +127,7 @@ class CanWorker(Thread):
         self.force_requires_slave_follow = force_requires_slave_follow
         self.clear_force_feedback()
         self.force_output_pending = False
+        self.hybrid = None
         self.commands = {}
         self.joint_sample = None
         self.listen_only = listen_only
@@ -177,6 +183,7 @@ class CanWorker(Thread):
                 bool(self.controller and self.controller.force_prediction_enabled),
                 tuple(self.controller.force_prediction_weight) if self.controller else None,
                 self.controller.prediction_observation if self.controller else None,
+                self.hybrid, self.bus.energy_observation if self.streaming and self.bus.applied else None,
                 self.joint_sample.oldest_at if self.joint_sample else 0.0,
                 self.bus.confirmed.expires_at if self.bus.applied else 0.0,
                 tuple(self.commands.get(n) for n in JOINTS), self.tracking, self.coherent, self.faulted,
@@ -201,17 +208,18 @@ class CanWorker(Thread):
             return state.with_fresh_tool_feedback(self.bus.timeout)
         latest = self.bus.latest_motion(state.cycles)
         if latest is not None:
-            command, cycles, hz, tx, rx, failed, tool_present, records = latest
+            command, cycles, hz, tx, rx, failed, tool_present, records, energy = latest
             motors = tuple((MODE_NAMES.get(mode, "—"), fb) for mode, fb, _ in records)
             active = state.active_nodes if tool_present else frozenset(JOINTS)
             if all(state.motors[n - 1][0] == motors[n - 1][0] for n in active):
                 commands = list(state.commands)
                 for node, mode, (_, data) in command.targets:
                     if node in JOINTS:
-                        commands[node - 1] = self.bus.motors[node].joint_command_value(mode, data)
+                        commands[node - 1] = (energy.motor_torques[node - 1] if energy is not None and not energy.shadow
+                                              else self.bus.motors[node].joint_command_value(mode, data))
                 joint_stamp = min(r[2] for r in records[:6])
                 state = replace(state, cycles=cycles, hz=hz, tx=tx, rx=rx, failed=failed, motors=motors,
-                                active_nodes=active, owned=state.owned & active, commands=tuple(commands),
+                                active_nodes=active, owned=state.owned & active, commands=tuple(commands), energy=energy,
                                 joint_feedback_at=joint_stamp,
                                 tool_feedback_at=records[6][2], joint_sample_at=joint_stamp,
                                 command_until=command.expires_at)
@@ -375,6 +383,7 @@ class CanWorker(Thread):
         self.report(f"周期发送 {sorted(self.targets)} · {mode}")
 
     def invalidate_sample(self):
+        self.hybrid = None
         self.joint_sample = None
         if self.friction is not None:
             self.friction.reset()
@@ -382,9 +391,11 @@ class CanWorker(Thread):
 
     def confirm_cycle(self, expected):
         self.check_enabled_feedback(expected)
+        energy = self.bus.energy_observation
         for node, mode, (_, data) in self.bus.confirmed.targets:
             if node in self.joint_feedback:
-                self.commands[node] = self.bus.motors[node].joint_command_value(mode, data)
+                self.commands[node] = (energy.motor_torques[node - 1] if energy is not None and not energy.shadow
+                                       else self.bus.motors[node].joint_command_value(mode, data))
         self.update_joint_sample()
 
     def update_joint_sample(self):
@@ -397,10 +408,29 @@ class CanWorker(Thread):
             self.confirm_cycle(self.joint_feedback)
         return min(self.bus.motors[n].feedback_at for n in (self.joint_feedback or self.targets))
 
-    def transmit_cycle(self, sampled_at, expires_at, wait_applied):
+    def transmit_cycle(self, sampled_at, expires_at, wait_applied, port=None):
         self.checkpoint()
-        has_tool = self.bus.cycle(self.targets, sampled_at, expires_at, wait_applied)
+        has_tool = self.bus.cycle(self.targets, sampled_at, expires_at, wait_applied, port)
         self.confirm_cycle(self.targets if has_tool else self.joint_feedback)
+
+    def prepare_feedback_port(self, compensation, force_torque, estimate, sampled_at):
+        """两份指令采用相同的补偿和总限幅。关反馈时只把候选码交给影子端口。"""
+        ctl, motors = self.controller, self.bus.motors
+        shadow = force_torque is None
+        if shadow and (self.hybrid is None or not self.owned.issuperset(JOINTS)
+                       or any(motors[n].mode != 1 for n in JOINTS)):
+            return None, None
+        hybrid_port = shadow or self.force_mode is ForceMode.REPLAY
+        valid_until = sampled_at + self.force_feedback_max_age
+        if hybrid_port:
+            valid_until = min(valid_until, estimate.input_at + self.force_feedback_max_age)
+        base_codes = tuple(motors[n].torque_code(compensation[n - 1]) for n in JOINTS)
+        candidate = compensation + (self.hybrid.torque / Robot_UR.ratio if shadow else force_torque)
+        codes = tuple(motors[n].feedback_target_code(base, total, limit)
+                      for n, base, total, limit in zip(JOINTS, base_codes, candidate, ctl.force_limit))
+        port = FeedbackPort(base_codes, ctl.feedback_energy_capacity, estimate.tick_us if hybrid_port else 0,
+                            valid_until, codes if shadow else None)
+        return port, codes
 
     def cycle(self, *, include_friction=True):
         ctl = self.controller
@@ -410,30 +440,35 @@ class CanWorker(Thread):
         if self.remote_action:
             self.update_remote()
         link = self.slave_link
-        estimate = None
-        if self.force_mode is ForceMode.REPLAY:
-            frame, estimate = self.force_feedback_sample(link)
-        else:
-            frame = link.fresh() if link is not None else None
+        frame, estimate = self.force_feedback_sample(link)
+        self.hybrid = None
         if ctl is not None:
             self.update_velocity_observation(link, frame, self.joint_sample, self.force_feedback_max_age)
+            if (estimate is not None and self.joint_sample is not None and self.slave_allows_force_feedback(frame)
+                    and perf_counter() - self.joint_sample.oldest_at <= self.force_feedback_max_age):
+                self.hybrid = ctl.hybrid_feedback(estimate, self.joint_sample.feedback)
         force_torque = self.force_feedback_torque(link, frame, estimate)
+        port = None
         if ctl and ctl.gravity_on and any(motors[n].mode == 1 for n in JOINTS):
             feedback = tuple(motors[n].feedback for n in JOINTS)
             torques = ctl.gravity_commands(feedback)
-            if force_torque is not None:
-                torques += force_torque
             settings = self.friction.settings
             friction_enabled = settings.enabled if self.tuning_axis is None else settings.tuning_enabled
             if include_friction and friction_enabled:
                 torques += self.friction.motor_torques(motors, self.tuning_axis, force_torque=force_torque)
             else:
                 self.friction.reset()
+            port, feedback_codes = self.prepare_feedback_port(torques, force_torque, estimate, sampled_at)
+            if force_torque is not None:
+                torques += force_torque
             for node in JOINTS:
                 motor = motors[node]
                 if motor.mode == 1:
                     torque = max(-motor.output_limit, min(motor.output_limit, torques[node - 1]))
-                    self.targets[node] = motor.command_id, motor.encode_mit(0, 0, torque, 0, 0)
+                    payload = motor.encode_mit(0, 0, torque, 0, 0)
+                    if force_torque is not None:
+                        payload = motor.with_torque_code(payload, feedback_codes[node - 1])
+                    self.targets[node] = motor.command_id, payload
             node = self.tuning_axis
             if node is not None and self.friction_log is not None and motors[node].mode == 1:
                 index = node - 1
@@ -448,17 +483,15 @@ class CanWorker(Thread):
                     motors[node].joint_command_value(1, self.targets[node][1]))
         expires_at = sampled_at + self.bus.command_max_age
         if force_torque is not None:
-            expires_at = min(expires_at, sampled_at + self.force_feedback_max_age)
-            if self.force_mode is ForceMode.REPLAY:
-                expires_at = min(expires_at, estimate.input_at + self.force_feedback_max_age)
+            expires_at = min(expires_at, port.valid_until)
         remote = frame if force_torque is not None else self.remote_frame
         if remote is not None and (force_torque is not None or self.remote_action == "follow"):
             remote_link = self.force_link if force_torque is not None else self.remote_link
-            expires_at = min(expires_at, perf_counter() + remote_link.timeout - (monotonic() - remote.received))
+            expires_at = min(expires_at, remote.received + remote_link.timeout)
         wait_applied = bool(self.current or (self.force_output_pending and force_torque is None))
         if force_torque is not None:
             self.force_output_pending = True
-        self.transmit_cycle(sampled_at, expires_at, wait_applied)
+        self.transmit_cycle(sampled_at, expires_at, wait_applied, port)
         self.force_output_pending = force_torque is not None
         if tuning_sample is not None:
             self.friction_log.record(tuning_sample, self.bus.submitted, self.bus.applied)
@@ -681,9 +714,14 @@ class CanWorker(Thread):
             source = "有效的从端外力矩估计" if mode is ForceMode.REPLAY else "新鲜的从端运动反馈（启用预测时须完成初始化）"
             self.report(f"开启{mode.value}需要六轴 MIT 使能、重力补偿、新鲜主端反馈及{source}")
             return
+        link.watch_overspeed(self.bus.latest.overspeed_generation)
         self.force_mode = mode
         self.force_link = link
         self.force_segment = estimate.segment if mode is ForceMode.REPLAY else frame.generation
+        # 首批受限指令经 CAN 确认后再报告开启。
+        self.cycle()
+        if self.force_mode is None:
+            return
         name = mode.value
         if mode is ForceMode.IMPEDANCE and self.controller.force_prediction_enabled:
             name = "自由空间预测补偿力反馈"
@@ -701,8 +739,8 @@ class CanWorker(Thread):
         elif sample is None or perf_counter() - sample.oldest_at > self.force_feedback_max_age:
             self.clear_force_feedback("主端六轴反馈缺失或已过期")
         elif self.force_mode is ForceMode.REPLAY:
-            if estimate is not None and estimate.segment == self.force_segment:
-                return self.controller.replay_torque(estimate.values)
+            if self.hybrid is not None and estimate.segment == self.force_segment:
+                return self.hybrid.torque / Robot_UR.ratio
             self.clear_force_feedback("从端外力矩估计中断或已过期")
         elif frame.generation != self.force_segment:
             self.clear_force_feedback("从端反馈已切换连续段")
@@ -1005,7 +1043,7 @@ class CanWorker(Thread):
                     self.report(f"{message}；{self.message}")
                 else:
                     self.report(message)
-                if not command and not self.streaming:
+                if not command and not self.streaming and not isinstance(error, JointOverspeed):
                     self.faulted = True
             with self.cv:
                 self.current = None
