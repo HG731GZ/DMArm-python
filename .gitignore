@@ -5,5 +5,3 @@ __pycache__/
 !/logs/dataproc.m
 !/logs/字段说明.md
 /analysis/*.png
-/MITMotorFollow/双电机跟随控制框图.png
-/MITMotorFollow/双电机跟随控制框图.svg

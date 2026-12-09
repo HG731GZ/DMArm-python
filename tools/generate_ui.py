@@ -13,7 +13,6 @@ def generate():
         ui_dir / "Form1.ui", ui_dir / "ZeroDialog.ui", ui_dir / "FrictionDialog.ui",
         project_dir / "MotorParamSet" / "MotorParamDialog.ui",
         project_dir / "MITPositionTuning" / "TuningWindow.ui",
-        project_dir / "MITMotorFollow" / "FollowWindow.ui",
     ):
         name = ui.stem
         source = subprocess.check_output(
