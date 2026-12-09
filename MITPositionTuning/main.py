@@ -9,12 +9,10 @@ if not __package__:
 
 from dmarm import PROJECT_DIR
 from dmarm.canfd.CanConfig import VELOCITY_CALIBRATION_FILE, create_joint_can_bus
-from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN
+from dmarm.control.Robot_UR import ArmModels
 from MITPositionTuning.worker import ApproachSettings, TuningWorker
 
 GAINS_FILE = PROJECT_DIR / "config" / "mit_position_gains.json"  # 六轴电机 Kp、Kd，单位 N·m/rad、N·m·s/rad
-MODEL_URDF = PROJECT_DIR / "ur_master_arm" / "ur_master_arm.urdf"  # 主端 CAD 重力模型
-GRAVITY_GAIN = CAD_GRAVITY_GAIN  # 与主程序共用的 J1～J6 电机侧重力前馈倍率
 CANFD_USE_TX_QUEUE = True  # 六轴使用 CAN FD 队列发送
 APPROACH = ApproachSettings(
     speed=radians(8),  # 移至起点的单轴峰值速度、阶跃时 PV 持位的速度上限，8 °/s
@@ -24,9 +22,11 @@ APPROACH = ApproachSettings(
 
 
 def create_worker():
+    from main import GRAVITY_GAIN
+
     bus = create_joint_can_bus(VELOCITY_CALIBRATION_FILE, True)
     bus.device.log_frames = False
-    return TuningWorker(bus, ArmModel.from_urdf(MODEL_URDF), GRAVITY_GAIN, APPROACH, CANFD_USE_TX_QUEUE)
+    return TuningWorker(bus, ArmModels(), GRAVITY_GAIN, APPROACH, CANFD_USE_TX_QUEUE)
 
 
 def main():

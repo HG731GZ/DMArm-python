@@ -19,7 +19,7 @@ from dmarm.canfd.CanWorker import ForceMode
 from dmarm.canfd.DMMotor import Feedback
 from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import PredictionConfig
-from dmarm.control.Robot_UR import ArmModel, Robot_UR
+from dmarm.control.Robot_UR import ArmModels, Robot_UR
 from dmarm.teleop.TeleopLog import CSV_COLUMNS, SLAVE_JOINT_FIELDS, TIMING_COLUMNS, TeleopSample
 from dmarm.teleop.UdpClass import MasterCommand, SlaveFrame
 from dmarm.teleop.UdpProtocol import FeedbackTiming, master_payload
@@ -57,9 +57,8 @@ def main():
     raw = np.genfromtxt(args.source, delimiter=",", names=True, encoding="utf-8-sig", usecols=numeric,
                         missing_values="NULL", filling_values=np.nan)
     p = prediction.model_parameters()
-    arm_model = ArmModel.from_urdf(settings.ARM_MODEL_URDF)
     ctl = ArmController(settings.UR_HOME_RAD, settings.GRAVITY_GAIN, settings.GRAVITY_AXES,
-                        arm_model=arm_model, gravity_data=arm_model.model.createData(),
+                        arm_models=ArmModels(settings.ARM_MODEL_PATHS),
                         force_stiffness=settings.FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD,
                         force_damping=settings.FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD,
                         force_velocity_filter_s=settings.FORCE_FEEDBACK_VELOCITY_FILTER_S,

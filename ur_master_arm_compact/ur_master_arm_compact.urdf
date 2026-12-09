@@ -1,0 +1,460 @@
+<?xml version='1.0' encoding='utf8'?>
+<robot name="ur_master_arm_compact">
+  <mujoco>
+    <compiler meshdir="meshes" strippath="true" discardvisual="false" fusestatic="false" balanceinertia="false" />
+  </mujoco>
+  <link name="base_link">
+    <inertial>
+      <origin xyz="1.3554250101467e-08 7.1916216075166e-05 0.030654628085908" rpy="0 0 0" />
+      <mass value="0.414142846455" />
+      <inertia ixx="0.00021188540445822" iyy="0.00021115220759118" izz="0.00018497907395281" ixy="-3.2057701279051e-08" ixz="1.3341311880613e-10" iyz="7.0412571045316e-07" />
+    </inertial>
+    <visual name="base_link_dm4340_rear">
+      <origin xyz="0 0 0.004" rpy="1.5707963267949 0 1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/dm4340_rear.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="base_link_dm4340_rear_hull">
+      <origin xyz="0 0 0.004" rpy="1.5707963267949 0 1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/dm4340_rear_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="base_link_dm4340_housing">
+      <origin xyz="0 0 0.0605" rpy="-1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/dm4340_housing.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="base_link_dm4340_housing_hull">
+      <origin xyz="0 0 0.0605" rpy="-1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/dm4340_housing_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="base_link_base_plate">
+      <origin xyz="0 0 0.004" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_plate.stl" />
+      </geometry>
+      <material name="cad_1" />
+    </visual>
+    <collision name="base_link_base_plate_hull">
+      <origin xyz="0 0 0.004" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/base_plate_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="DH1">
+    <inertial>
+      <origin xyz="1.2927464087613e-08 -0.0024426986714002 -0.0027864936412786" rpy="0 0 0" />
+      <mass value="0.43422249534243" />
+      <inertia ixx="0.00024165900577112" iyy="0.00021374059531754" izz="0.00021024730417632" ixy="-1.3503017302226e-10" ixz="-3.2073746664684e-08" iyz="9.2493029077522e-06" />
+    </inertial>
+    <visual name="DH1_dm4340_rear">
+      <origin xyz="0 0.0245 0" rpy="3.1415926535898 -1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4340_rear.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="DH1_dm4340_rear_hull">
+      <origin xyz="0 0.0245 0" rpy="3.1415926535898 -1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4340_rear_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH1_dm4340_housing">
+      <origin xyz="0 -0.032 0" rpy="0 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4340_housing.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="DH1_dm4340_housing_hull">
+      <origin xyz="0 -0.032 0" rpy="0 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4340_housing_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH1_shoulder_plate">
+      <origin xyz="-0.0285 -0.0315 -0.039" rpy="1.5707963267949 0 1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/shoulder_plate.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH1_shoulder_plate_hull">
+      <origin xyz="-0.0285 -0.0315 -0.039" rpy="1.5707963267949 0 1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/shoulder_plate_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint1" type="continuous">
+    <parent link="base_link" />
+    <child link="DH1" />
+    <origin xyz="0 0 0.0995" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <link name="DH2">
+    <inertial>
+      <origin xyz="0.17177313075387 -9.963298125811e-09 0.040323561530487" rpy="0 0 0" />
+      <mass value="0.56340738314897" />
+      <inertia ixx="0.00025915352279429" iyy="0.0020437530796931" izz="0.0020519793898777" ixy="-3.1888429594659e-08" ixz="-5.2781620466231e-05" iyz="1.4195564270602e-10" />
+    </inertial>
+    <visual name="DH2_dm4340_rear">
+      <origin xyz="0.202 0 0.0685" rpy="-1.5707963267949 0 3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4340_rear.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="DH2_dm4340_rear_hull">
+      <origin xyz="0.202 0 0.0685" rpy="-1.5707963267949 0 3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4340_rear_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH2_dm4340_housing">
+      <origin xyz="0.202 0 0.012" rpy="1.5707963267949 0 0" />
+      <geometry>
+        <mesh filename="meshes/dm4340_housing.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="DH2_dm4340_housing_hull">
+      <origin xyz="0.202 0 0.012" rpy="1.5707963267949 0 0" />
+      <geometry>
+        <mesh filename="meshes/dm4340_housing_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH2_upper_motor_mount">
+      <origin xyz="0.118 0.0285 0.032" rpy="1.5707963267949 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/upper_motor_mount.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH2_upper_motor_mount_hull">
+      <origin xyz="0.118 0.0285 0.032" rpy="1.5707963267949 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/upper_motor_mount_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH2_upper_channel">
+      <origin xyz="-0.022 0.026 0.049" rpy="-1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/upper_channel.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH2_upper_channel_hull">
+      <origin xyz="-0.022 0.026 0.049" rpy="-1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/upper_channel_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint2" type="continuous">
+    <parent link="DH1" />
+    <child link="DH2" />
+    <origin xyz="0 0 0" rpy="1.5707963267949 -1.5707963267949 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <link name="DH3">
+    <inertial>
+      <origin xyz="0.15942248296444 8.3377253073541e-09 -0.0027969049132877" rpy="0 0 0" />
+      <mass value="0.4847912189269" />
+      <inertia ixx="0.00021124375168293" iyy="0.0017125317180426" izz="0.0017367536675155" ixy="6.0047687025597e-08" ixz="0.0001464720314873" iyz="8.8009415739397e-11" />
+    </inertial>
+    <visual name="DH3_dm4310_front">
+      <origin xyz="0.192 0 0.017" rpy="-1.5707963267949 0 1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/dm4310_front.stl" />
+      </geometry>
+      <material name="cad_4" />
+    </visual>
+    <collision name="DH3_dm4310_front_hull">
+      <origin xyz="0.192 0 0.017" rpy="-1.5707963267949 0 1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/dm4310_front_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH3_dm4310_housing">
+      <origin xyz="0.192 0 0.0169" rpy="-1.5707963267949 0 -3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4310_housing.stl" />
+      </geometry>
+      <material name="cad_5" />
+    </visual>
+    <collision name="DH3_dm4310_housing_hull">
+      <origin xyz="0.192 0 0.0169" rpy="-1.5707963267949 0 -3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4310_housing_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH3_dm4310_rear">
+      <origin xyz="0.192 0 -0.0286" rpy="1.5707963267949 0 -3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4310_rear.stl" />
+      </geometry>
+      <material name="cad_4" />
+    </visual>
+    <collision name="DH3_dm4310_rear_hull">
+      <origin xyz="0.192 0 -0.0286" rpy="1.5707963267949 0 -3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4310_rear_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH3_forearm_channel_rev20261209">
+      <origin xyz="0.108 0.0285 0.012" rpy="1.5707963267949 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/forearm_channel_rev20261209.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH3_forearm_channel_rev20261209_hull">
+      <origin xyz="0.108 0.0285 0.012" rpy="1.5707963267949 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/forearm_channel_rev20261209_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH3_forearm_motor_mount_rev20261209">
+      <origin xyz="-0.022 0.026 -0.005" rpy="-1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/forearm_motor_mount_rev20261209.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH3_forearm_motor_mount_rev20261209_hull">
+      <origin xyz="-0.022 0.026 -0.005" rpy="-1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/forearm_motor_mount_rev20261209_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint3" type="continuous">
+    <parent link="DH2" />
+    <child link="DH3" />
+    <origin xyz="0.202 0 0" rpy="0 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <link name="DH4">
+    <inertial>
+      <origin xyz="-1.1616247649873e-08 0.0022622646898436 -0.0036072602055049" rpy="0 0 0" />
+      <mass value="0.34796570269585" />
+      <inertia ixx="0.00017760093660134" iyy="0.00018652151327633" izz="0.00013853899742054" ixy="7.4002237666107e-11" ixz="-6.0164786427295e-08" iyz="6.788274762354e-06" />
+    </inertial>
+    <visual name="DH4_dm4310_front">
+      <origin xyz="0 -0.021 0" rpy="-3.1415926535898 0 -3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4310_front.stl" />
+      </geometry>
+      <material name="cad_4" />
+    </visual>
+    <collision name="DH4_dm4310_front_hull">
+      <origin xyz="0 -0.021 0" rpy="-3.1415926535898 0 -3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/dm4310_front_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH4_dm4310_housing">
+      <origin xyz="0 -0.0209 0" rpy="0 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_housing.stl" />
+      </geometry>
+      <material name="cad_5" />
+    </visual>
+    <collision name="DH4_dm4310_housing_hull">
+      <origin xyz="0 -0.0209 0" rpy="0 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_housing_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH4_dm4310_rear">
+      <origin xyz="0 0.0246 0" rpy="-3.1415926535898 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_rear.stl" />
+      </geometry>
+      <material name="cad_4" />
+    </visual>
+    <collision name="DH4_dm4310_rear_hull">
+      <origin xyz="0 0.0246 0" rpy="-3.1415926535898 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_rear_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH4_wrist_a_plate">
+      <origin xyz="0.0285 -0.0315 -0.046" rpy="3.1415926535898 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/wrist_a_plate.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH4_wrist_a_plate_hull">
+      <origin xyz="0.0285 -0.0315 -0.046" rpy="3.1415926535898 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/wrist_a_plate_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint4" type="continuous">
+    <parent link="DH3" />
+    <child link="DH4" />
+    <origin xyz="0.192 0 0.0634" rpy="0 0 1.5707963267949" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <link name="DH5">
+    <inertial>
+      <origin xyz="1.1708773713221e-08 -0.0020723947541559 -0.0029555381015386" rpy="0 0 0" />
+      <mass value="0.34521602269585" />
+      <inertia ixx="0.00016277040556565" iyy="0.00017252348551472" izz="0.00013621754242646" ixy="7.4769701553096e-11" ixz="6.016742072293e-08" iyz="-4.4835095419711e-06" />
+    </inertial>
+    <visual name="DH5_dm4310_front">
+      <origin xyz="0 0.021 0" rpy="3.1415926535898 0 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_front.stl" />
+      </geometry>
+      <material name="cad_4" />
+    </visual>
+    <collision name="DH5_dm4310_front_hull">
+      <origin xyz="0 0.021 0" rpy="3.1415926535898 0 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_front_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH5_dm4310_housing">
+      <origin xyz="0 0.0209 0" rpy="3.1415926535898 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_housing.stl" />
+      </geometry>
+      <material name="cad_5" />
+    </visual>
+    <collision name="DH5_dm4310_housing_hull">
+      <origin xyz="0 0.0209 0" rpy="3.1415926535898 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_housing_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH5_dm4310_rear">
+      <origin xyz="0 -0.0246 0" rpy="0 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_rear.stl" />
+      </geometry>
+      <material name="cad_4" />
+    </visual>
+    <collision name="DH5_dm4310_rear_hull">
+      <origin xyz="0 -0.0246 0" rpy="0 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/dm4310_rear_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH5_wrist_b_plate">
+      <origin xyz="0.0285 0.0315 -0.04" rpy="1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/wrist_b_plate.stl" />
+      </geometry>
+      <material name="cad_3" />
+    </visual>
+    <collision name="DH5_wrist_b_plate_hull">
+      <origin xyz="0.0285 0.0315 -0.04" rpy="1.5707963267949 0 -1.5707963267949" />
+      <geometry>
+        <mesh filename="meshes/wrist_b_plate_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint5" type="continuous">
+    <parent link="DH4" />
+    <child link="DH5" />
+    <origin xyz="0 -0.0614 0" rpy="1.5707963267949 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <link name="DH6">
+    <inertial>
+      <origin xyz="0.00030667794660108 -0.010471908975349 0.038730329633782" rpy="0 0 0" />
+      <mass value="0.26235801136348" />
+      <inertia ixx="0.00025113039966975" iyy="0.00023530267160241" izz="0.0001052678533849" ixy="-1.0816078787499e-06" ixz="-5.1047315732286e-08" iyz="2.9553565838884e-06" />
+    </inertial>
+    <visual name="DH6_pendant_motor">
+      <origin xyz="0 -0.0189 0.039000000000004" rpy="0 1.5707963267948 0" />
+      <geometry>
+        <mesh filename="meshes/pendant_motor.stl" />
+      </geometry>
+      <material name="cad_5" />
+    </visual>
+    <collision name="DH6_pendant_motor_hull">
+      <origin xyz="0 -0.0189 0.039000000000004" rpy="0 1.5707963267948 0" />
+      <geometry>
+        <mesh filename="meshes/pendant_motor_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH6_pendant_frame_rev20261209">
+      <origin xyz="0 0 0" rpy="0 0 3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/pendant_frame_rev20261209.stl" />
+      </geometry>
+      <material name="cad_6" />
+    </visual>
+    <collision name="DH6_pendant_frame_rev20261209_hull">
+      <origin xyz="0 0 0" rpy="0 0 3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/pendant_frame_rev20261209_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH6_pendant_rotor">
+      <origin xyz="0 -0.0189 0.039" rpy="0 0.005170975839162 3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/pendant_rotor.stl" />
+      </geometry>
+      <material name="cad_6" />
+    </visual>
+    <collision name="DH6_pendant_rotor_hull">
+      <origin xyz="0 -0.0189 0.039" rpy="0 0.005170975839162 3.1415926535898" />
+      <geometry>
+        <mesh filename="meshes/pendant_rotor_hull.stl" />
+      </geometry>
+    </collision>
+    <visual name="DH6_tool_coupler">
+      <origin xyz="0 0 -0.008" rpy="-1.9634954084936 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/tool_coupler.stl" />
+      </geometry>
+      <material name="cad_2" />
+    </visual>
+    <collision name="DH6_tool_coupler_hull">
+      <origin xyz="0 0 -0.008" rpy="-1.9634954084936 1.5707963267949 0" />
+      <geometry>
+        <mesh filename="meshes/tool_coupler_hull.stl" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint6" type="continuous">
+    <parent link="DH5" />
+    <child link="DH6" />
+    <origin xyz="0 0.0294 0" rpy="-1.5707963267949 0 0" />
+    <axis xyz="0 0 1" />
+  </joint>
+  <material name="cad_1">
+    <color rgba="0.556862745098 0.6588235294118 0.6862745098039 1" />
+  </material>
+  <material name="cad_2">
+    <color rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+  </material>
+  <material name="cad_3">
+    <color rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+  </material>
+  <material name="cad_4">
+    <color rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+  </material>
+  <material name="cad_5">
+    <color rgba="1 1 1 1" />
+  </material>
+  <material name="cad_6">
+    <color rgba="0.6980392156863 0.6980392156863 0.6980392156863 1" />
+  </material>
+</robot>

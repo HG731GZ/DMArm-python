@@ -46,6 +46,7 @@ class JointSample:
 @dataclass(frozen=True)
 class Snapshot:
     opened: bool
+    pendant_connected: bool
     busy: bool
     first_read: bool
     active_nodes: frozenset
@@ -157,6 +158,13 @@ class CanWorker(Thread):
         return self.managed_nodes if self.bus.tool_present else JOINTS
 
     @property
+    def pendant_connected(self):
+        tool = self.bus.motors[7]
+        if self.listen_only:
+            return tool.feedback is not None and perf_counter() - tool.feedback_at <= self.bus.timeout
+        return self.bus.tool_present and (tool.mode is not None or tool.feedback_at > 0)
+
+    @property
     def active_owned(self):
         return self.owned.intersection(self.active_nodes)
 
@@ -174,7 +182,7 @@ class CanWorker(Thread):
             tuning_motion = self.friction.motion[self.tuning_axis - 1] if self.tuning_axis else None
             active = frozenset(self.active_nodes)
             self.state = Snapshot(
-                self.bus.started, bool(self.current or self.pending), self.first_read,
+                self.bus.started, self.pendant_connected, bool(self.current or self.pending), self.first_read,
                 active, active & self.verified, active & self.owned, active & self.uncertain,
                 self.streaming, bool(self.controller and self.controller.gravity_on),
                 self.force_mode,
@@ -219,7 +227,8 @@ class CanWorker(Thread):
                                               else self.bus.motors[node].joint_command_value(mode, data))
                 joint_stamp = min(r[2] for r in records[:6])
                 state = replace(state, cycles=cycles, hz=hz, tx=tx, rx=rx, failed=failed, motors=motors,
-                                active_nodes=active, owned=state.owned & active, commands=tuple(commands), energy=energy,
+                                active_nodes=active, pendant_connected=state.pendant_connected and tool_present,
+                                owned=state.owned & active, commands=tuple(commands), energy=energy,
                                 joint_feedback_at=joint_stamp,
                                 tool_feedback_at=records[6][2], joint_sample_at=joint_stamp,
                                 command_until=command.expires_at)
@@ -451,7 +460,7 @@ class CanWorker(Thread):
         port = None
         if ctl and ctl.gravity_on and any(motors[n].mode == 1 for n in JOINTS):
             feedback = tuple(motors[n].feedback for n in JOINTS)
-            torques = ctl.gravity_commands(feedback)
+            torques = ctl.gravity_commands(feedback, self.pendant_connected)
             settings = self.friction.settings
             friction_enabled = settings.enabled if self.tuning_axis is None else settings.tuning_enabled
             if include_friction and friction_enabled:
@@ -902,6 +911,9 @@ class CanWorker(Thread):
             differences = []
             enabled = set()
             scan_nodes = READ_ORDER if 7 in self.managed_nodes else JOINTS
+            if 7 not in self.managed_nodes:
+                # 六轴调参工具通过示教器应答选择重力模型，只控制六个关节。
+                self.mode(7, optional_tool=True)
             for node in scan_nodes:
                 try:
                     if self.mode(node, optional_tool=node == 7) is None:

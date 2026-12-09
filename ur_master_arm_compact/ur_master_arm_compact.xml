@@ -1,0 +1,130 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mujoco model="ur_master_arm_compact">
+  <compiler angle="radian" meshdir="meshes" inertiafromgeom="false" />
+  <asset>
+    <mesh name="dm4340_rear" file="dm4340_rear.stl" />
+    <mesh name="dm4340_rear_hull" file="dm4340_rear_hull.stl" />
+    <mesh name="dm4340_housing" file="dm4340_housing.stl" />
+    <mesh name="dm4340_housing_hull" file="dm4340_housing_hull.stl" />
+    <mesh name="base_plate" file="base_plate.stl" />
+    <mesh name="base_plate_hull" file="base_plate_hull.stl" />
+    <mesh name="shoulder_plate" file="shoulder_plate.stl" />
+    <mesh name="shoulder_plate_hull" file="shoulder_plate_hull.stl" />
+    <mesh name="upper_motor_mount" file="upper_motor_mount.stl" />
+    <mesh name="upper_motor_mount_hull" file="upper_motor_mount_hull.stl" />
+    <mesh name="upper_channel" file="upper_channel.stl" />
+    <mesh name="upper_channel_hull" file="upper_channel_hull.stl" />
+    <mesh name="dm4310_front" file="dm4310_front.stl" />
+    <mesh name="dm4310_front_hull" file="dm4310_front_hull.stl" />
+    <mesh name="dm4310_housing" file="dm4310_housing.stl" />
+    <mesh name="dm4310_housing_hull" file="dm4310_housing_hull.stl" />
+    <mesh name="dm4310_rear" file="dm4310_rear.stl" />
+    <mesh name="dm4310_rear_hull" file="dm4310_rear_hull.stl" />
+    <mesh name="forearm_channel_rev20261209" file="forearm_channel_rev20261209.stl" />
+    <mesh name="forearm_channel_rev20261209_hull" file="forearm_channel_rev20261209_hull.stl" />
+    <mesh name="forearm_motor_mount_rev20261209" file="forearm_motor_mount_rev20261209.stl" />
+    <mesh name="forearm_motor_mount_rev20261209_hull" file="forearm_motor_mount_rev20261209_hull.stl" />
+    <mesh name="wrist_a_plate" file="wrist_a_plate.stl" />
+    <mesh name="wrist_a_plate_hull" file="wrist_a_plate_hull.stl" />
+    <mesh name="wrist_b_plate" file="wrist_b_plate.stl" />
+    <mesh name="wrist_b_plate_hull" file="wrist_b_plate_hull.stl" />
+    <mesh name="pendant_motor" file="pendant_motor.stl" />
+    <mesh name="pendant_motor_hull" file="pendant_motor_hull.stl" />
+    <mesh name="pendant_frame_rev20261209" file="pendant_frame_rev20261209.stl" />
+    <mesh name="pendant_frame_rev20261209_hull" file="pendant_frame_rev20261209_hull.stl" />
+    <mesh name="pendant_rotor" file="pendant_rotor.stl" />
+    <mesh name="pendant_rotor_hull" file="pendant_rotor_hull.stl" />
+    <mesh name="tool_coupler" file="tool_coupler.stl" />
+    <mesh name="tool_coupler_hull" file="tool_coupler_hull.stl" />
+  </asset>
+  <worldbody>
+    <body name="base_link" pos="0 0 0" quat="1 0 0 0">
+      <inertial pos="1.3554250101467e-08 7.1916216075166e-05 0.030654628085908" mass="0.414142846455" fullinertia="0.00021188540445822 0.00021115220759118 0.00018497907395281 -3.2057701279051e-08 1.3341311880613e-10 7.0412571045316e-07" />
+      <body name="DH1" pos="0 0 0.0995" quat="1 0 0 0">
+        <joint name="joint1" type="hinge" axis="0 0 1" limited="false" />
+        <inertial pos="1.2927464087613e-08 -0.0024426986714002 -0.0027864936412786" mass="0.43422249534243" fullinertia="0.00024165900577112 0.00021374059531754 0.00021024730417632 -1.3503017302226e-10 -3.2073746664684e-08 9.2493029077522e-06" />
+        <body name="DH2" pos="0 0 0" quat="0.5 0.5 -0.5 0.5">
+          <joint name="joint2" type="hinge" axis="0 0 1" limited="false" />
+          <inertial pos="0.17177313075387 -9.963298125811e-09 0.040323561530487" mass="0.56340738314897" fullinertia="0.00025915352279429 0.0020437530796931 0.0020519793898777 -3.1888429594659e-08 -5.2781620466231e-05 1.4195564270602e-10" />
+          <body name="DH3" pos="0.202 0 0" quat="1 0 0 0">
+            <joint name="joint3" type="hinge" axis="0 0 1" limited="false" />
+            <inertial pos="0.15942248296444 8.3377253073541e-09 -0.0027969049132877" mass="0.4847912189269" fullinertia="0.00021124375168293 0.0017125317180426 0.0017367536675155 6.0047687025597e-08 0.0001464720314873 8.8009415739397e-11" />
+            <body name="DH4" pos="0.192 0 0.0634" quat="0.70710678118655 0 0 0.70710678118655">
+              <joint name="joint4" type="hinge" axis="0 0 1" limited="false" />
+              <inertial pos="-1.1616247649873e-08 0.0022622646898436 -0.0036072602055049" mass="0.34796570269585" fullinertia="0.00017760093660134 0.00018652151327633 0.00013853899742054 7.4002237666107e-11 -6.0164786427295e-08 6.788274762354e-06" />
+              <body name="DH5" pos="0 -0.0614 0" quat="0.70710678118655 0.70710678118655 0 0">
+                <joint name="joint5" type="hinge" axis="0 0 1" limited="false" />
+                <inertial pos="1.1708773713221e-08 -0.0020723947541559 -0.0029555381015386" mass="0.34521602269585" fullinertia="0.00016277040556565 0.00017252348551472 0.00013621754242646 7.4769701553096e-11 6.016742072293e-08 -4.4835095419711e-06" />
+                <body name="DH6" pos="0 0.0294 0" quat="0.70710678118655 -0.70710678118655 0 0">
+                  <joint name="joint6" type="hinge" axis="0 0 1" limited="false" />
+                  <inertial pos="0.00030667794660108 -0.010471908975349 0.038730329633782" mass="0.26235801136348" fullinertia="0.00025113039966975 0.00023530267160241 0.0001052678533849 -1.0816078787499e-06 -5.1047315732286e-08 2.9553565838884e-06" />
+                  <geom name="DH6_pendant_motor" type="mesh" mesh="pendant_motor" pos="0 -0.0189 0.039000000000004" quat="0.70710678118658 0 0.70710678118651 0" group="2" contype="0" conaffinity="0" rgba="1 1 1 1" />
+                  <geom name="DH6_pendant_motor_hull" type="mesh" mesh="pendant_motor_hull" pos="0 -0.0189 0.039000000000004" quat="0.70710678118658 0 0.70710678118651 0" group="3" />
+                  <geom name="DH6_pendant_frame_rev20261209" type="mesh" mesh="pendant_frame_rev20261209" pos="0 0 0" quat="0 0 0 1" group="2" contype="0" conaffinity="0" rgba="0.6980392156863 0.6980392156863 0.6980392156863 1" />
+                  <geom name="DH6_pendant_frame_rev20261209_hull" type="mesh" mesh="pendant_frame_rev20261209_hull" pos="0 0 0" quat="0 0 0 1" group="3" />
+                  <geom name="DH6_pendant_rotor" type="mesh" mesh="pendant_rotor" pos="0 -0.0189 0.039" quat="0 -0.0025854850390262 0 0.99999665762797" group="2" contype="0" conaffinity="0" rgba="0.6980392156863 0.6980392156863 0.6980392156863 1" />
+                  <geom name="DH6_pendant_rotor_hull" type="mesh" mesh="pendant_rotor_hull" pos="0 -0.0189 0.039" quat="0 -0.0025854850390262 0 0.99999665762797" group="3" />
+                  <geom name="DH6_tool_coupler" type="mesh" mesh="tool_coupler" pos="0 0 -0.008" quat="0.39284747919356 -0.58793780120967 0.39284747919356 0.58793780120968" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+                  <geom name="DH6_tool_coupler_hull" type="mesh" mesh="tool_coupler_hull" pos="0 0 -0.008" quat="0.39284747919356 -0.58793780120967 0.39284747919356 0.58793780120968" group="3" />
+                </body>
+                <geom name="DH5_dm4310_front" type="mesh" mesh="dm4310_front" pos="0 0.021 0" quat="0 1 0 0" group="2" contype="0" conaffinity="0" rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+                <geom name="DH5_dm4310_front_hull" type="mesh" mesh="dm4310_front_hull" pos="0 0.021 0" quat="0 1 0 0" group="3" />
+                <geom name="DH5_dm4310_housing" type="mesh" mesh="dm4310_housing" pos="0 0.0209 0" quat="0 0.70710678118655 0 -0.70710678118655" group="2" contype="0" conaffinity="0" rgba="1 1 1 1" />
+                <geom name="DH5_dm4310_housing_hull" type="mesh" mesh="dm4310_housing_hull" pos="0 0.0209 0" quat="0 0.70710678118655 0 -0.70710678118655" group="3" />
+                <geom name="DH5_dm4310_rear" type="mesh" mesh="dm4310_rear" pos="0 -0.0246 0" quat="0.70710678118655 0 0.70710678118655 0" group="2" contype="0" conaffinity="0" rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+                <geom name="DH5_dm4310_rear_hull" type="mesh" mesh="dm4310_rear_hull" pos="0 -0.0246 0" quat="0.70710678118655 0 0.70710678118655 0" group="3" />
+                <geom name="DH5_wrist_b_plate" type="mesh" mesh="wrist_b_plate" pos="0.0285 0.0315 -0.04" quat="0.5 0.5 -0.5 -0.5" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+                <geom name="DH5_wrist_b_plate_hull" type="mesh" mesh="wrist_b_plate_hull" pos="0.0285 0.0315 -0.04" quat="0.5 0.5 -0.5 -0.5" group="3" />
+              </body>
+              <geom name="DH4_dm4310_front" type="mesh" mesh="dm4310_front" pos="0 -0.021 0" quat="0 0 1 0" group="2" contype="0" conaffinity="0" rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+              <geom name="DH4_dm4310_front_hull" type="mesh" mesh="dm4310_front_hull" pos="0 -0.021 0" quat="0 0 1 0" group="3" />
+              <geom name="DH4_dm4310_housing" type="mesh" mesh="dm4310_housing" pos="0 -0.0209 0" quat="0.70710678118655 0 0.70710678118655 0" group="2" contype="0" conaffinity="0" rgba="1 1 1 1" />
+              <geom name="DH4_dm4310_housing_hull" type="mesh" mesh="dm4310_housing_hull" pos="0 -0.0209 0" quat="0.70710678118655 0 0.70710678118655 0" group="3" />
+              <geom name="DH4_dm4310_rear" type="mesh" mesh="dm4310_rear" pos="0 0.0246 0" quat="0 -0.70710678118655 0 0.70710678118655" group="2" contype="0" conaffinity="0" rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+              <geom name="DH4_dm4310_rear_hull" type="mesh" mesh="dm4310_rear_hull" pos="0 0.0246 0" quat="0 -0.70710678118655 0 0.70710678118655" group="3" />
+              <geom name="DH4_wrist_a_plate" type="mesh" mesh="wrist_a_plate" pos="0.0285 -0.0315 -0.046" quat="0 0.70710678118655 0 -0.70710678118655" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+              <geom name="DH4_wrist_a_plate_hull" type="mesh" mesh="wrist_a_plate_hull" pos="0.0285 -0.0315 -0.046" quat="0 0.70710678118655 0 -0.70710678118655" group="3" />
+            </body>
+            <geom name="DH3_dm4310_front" type="mesh" mesh="dm4310_front" pos="0.192 0 0.017" quat="0.5 -0.5 -0.5 0.5" group="2" contype="0" conaffinity="0" rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+            <geom name="DH3_dm4310_front_hull" type="mesh" mesh="dm4310_front_hull" pos="0.192 0 0.017" quat="0.5 -0.5 -0.5 0.5" group="3" />
+            <geom name="DH3_dm4310_housing" type="mesh" mesh="dm4310_housing" pos="0.192 0 0.0169" quat="0 0 0.70710678118655 -0.70710678118655" group="2" contype="0" conaffinity="0" rgba="1 1 1 1" />
+            <geom name="DH3_dm4310_housing_hull" type="mesh" mesh="dm4310_housing_hull" pos="0.192 0 0.0169" quat="0 0 0.70710678118655 -0.70710678118655" group="3" />
+            <geom name="DH3_dm4310_rear" type="mesh" mesh="dm4310_rear" pos="0.192 0 -0.0286" quat="0 0 -0.70710678118655 -0.70710678118655" group="2" contype="0" conaffinity="0" rgba="0.7921568627451 0.8196078431373 0.9333333333333 1" />
+            <geom name="DH3_dm4310_rear_hull" type="mesh" mesh="dm4310_rear_hull" pos="0.192 0 -0.0286" quat="0 0 -0.70710678118655 -0.70710678118655" group="3" />
+            <geom name="DH3_forearm_channel_rev20261209" type="mesh" mesh="forearm_channel_rev20261209" pos="0.108 0.0285 0.012" quat="0.5 0.5 0.5 -0.5" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+            <geom name="DH3_forearm_channel_rev20261209_hull" type="mesh" mesh="forearm_channel_rev20261209_hull" pos="0.108 0.0285 0.012" quat="0.5 0.5 0.5 -0.5" group="3" />
+            <geom name="DH3_forearm_motor_mount_rev20261209" type="mesh" mesh="forearm_motor_mount_rev20261209" pos="-0.022 0.026 -0.005" quat="0.5 -0.5 0.5 -0.5" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+            <geom name="DH3_forearm_motor_mount_rev20261209_hull" type="mesh" mesh="forearm_motor_mount_rev20261209_hull" pos="-0.022 0.026 -0.005" quat="0.5 -0.5 0.5 -0.5" group="3" />
+          </body>
+          <geom name="DH2_dm4340_rear" type="mesh" mesh="dm4340_rear" pos="0.202 0 0.0685" quat="0 0 -0.70710678118655 0.70710678118655" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+          <geom name="DH2_dm4340_rear_hull" type="mesh" mesh="dm4340_rear_hull" pos="0.202 0 0.0685" quat="0 0 -0.70710678118655 0.70710678118655" group="3" />
+          <geom name="DH2_dm4340_housing" type="mesh" mesh="dm4340_housing" pos="0.202 0 0.012" quat="0.70710678118655 0.70710678118655 0 0" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+          <geom name="DH2_dm4340_housing_hull" type="mesh" mesh="dm4340_housing_hull" pos="0.202 0 0.012" quat="0.70710678118655 0.70710678118655 0 0" group="3" />
+          <geom name="DH2_upper_motor_mount" type="mesh" mesh="upper_motor_mount" pos="0.118 0.0285 0.032" quat="0.5 0.5 0.5 -0.5" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+          <geom name="DH2_upper_motor_mount_hull" type="mesh" mesh="upper_motor_mount_hull" pos="0.118 0.0285 0.032" quat="0.5 0.5 0.5 -0.5" group="3" />
+          <geom name="DH2_upper_channel" type="mesh" mesh="upper_channel" pos="-0.022 0.026 0.049" quat="0.5 -0.5 0.5 -0.5" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+          <geom name="DH2_upper_channel_hull" type="mesh" mesh="upper_channel_hull" pos="-0.022 0.026 0.049" quat="0.5 -0.5 0.5 -0.5" group="3" />
+        </body>
+        <geom name="DH1_dm4340_rear" type="mesh" mesh="dm4340_rear" pos="0 0.0245 0" quat="0 0.70710678118655 0 0.70710678118655" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+        <geom name="DH1_dm4340_rear_hull" type="mesh" mesh="dm4340_rear_hull" pos="0 0.0245 0" quat="0 0.70710678118655 0 0.70710678118655" group="3" />
+        <geom name="DH1_dm4340_housing" type="mesh" mesh="dm4340_housing" pos="0 -0.032 0" quat="0.70710678118655 0 0.70710678118655 0" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+        <geom name="DH1_dm4340_housing_hull" type="mesh" mesh="dm4340_housing_hull" pos="0 -0.032 0" quat="0.70710678118655 0 0.70710678118655 0" group="3" />
+        <geom name="DH1_shoulder_plate" type="mesh" mesh="shoulder_plate" pos="-0.0285 -0.0315 -0.039" quat="0.5 0.5 0.5 0.5" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6862745098039 0.7490196078431 1" />
+        <geom name="DH1_shoulder_plate_hull" type="mesh" mesh="shoulder_plate_hull" pos="-0.0285 -0.0315 -0.039" quat="0.5 0.5 0.5 0.5" group="3" />
+      </body>
+      <geom name="base_link_dm4340_rear" type="mesh" mesh="dm4340_rear" pos="0 0 0.004" quat="0.5 0.5 0.5 0.5" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+      <geom name="base_link_dm4340_rear_hull" type="mesh" mesh="dm4340_rear_hull" pos="0 0 0.004" quat="0.5 0.5 0.5 0.5" group="3" />
+      <geom name="base_link_dm4340_housing" type="mesh" mesh="dm4340_housing" pos="0 0 0.0605" quat="0.5 -0.5 0.5 -0.5" group="2" contype="0" conaffinity="0" rgba="0.8980392156863 0.9176470588235 0.9294117647059 1" />
+      <geom name="base_link_dm4340_housing_hull" type="mesh" mesh="dm4340_housing_hull" pos="0 0 0.0605" quat="0.5 -0.5 0.5 -0.5" group="3" />
+      <geom name="base_link_base_plate" type="mesh" mesh="base_plate" pos="0 0 0.004" quat="1 0 0 0" group="2" contype="0" conaffinity="0" rgba="0.556862745098 0.6588235294118 0.6862745098039 1" />
+      <geom name="base_link_base_plate_hull" type="mesh" mesh="base_plate_hull" pos="0 0 0.004" quat="1 0 0 0" group="3" />
+    </body>
+  </worldbody>
+  <contact>
+    <exclude body1="base_link" body2="DH1" />
+  </contact>
+  <keyframe>
+    <key name="fixture" qpos="0 1.570796326795 0 1.570796326795 0 3.14159265359" />
+    <key name="assembly" qpos="0 0 0 0 0 0" />
+  </keyframe>
+</mujoco>

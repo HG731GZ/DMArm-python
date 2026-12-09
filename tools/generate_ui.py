@@ -11,7 +11,7 @@ def generate():
     ui_dir = project_dir / "dmarm" / "ui"
     for ui in (
         ui_dir / "Form1.ui", ui_dir / "ZeroDialog.ui", ui_dir / "FrictionDialog.ui",
-        project_dir / "GravityCalibration" / "GravityDialog.ui", project_dir / "MotorParamSet" / "MotorParamDialog.ui",
+        project_dir / "MotorParamSet" / "MotorParamDialog.ui",
         project_dir / "MITPositionTuning" / "TuningWindow.ui",
         project_dir / "MITMotorFollow" / "FollowWindow.ui",
     ):

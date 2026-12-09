@@ -42,9 +42,8 @@ class TuningWorker(CanWorker):
     managed_nodes = JOINTS
     managed_name = "六轴"
 
-    def __init__(self, bus, model, gravity_gain, approach, queued_cycles):
-        self.model = model
-        self.gravity_data = model.model.createData()
+    def __init__(self, bus, arm_models, gravity_gain, approach, queued_cycles):
+        self.arm_models = arm_models
         self.gravity_gain = np.asarray(gravity_gain)
         self.approach = approach
         self.joints = tuple(bus.motors[n] for n in JOINTS)
@@ -135,7 +134,7 @@ class TuningWorker(CanWorker):
     def send_reference(self, target, velocity) -> str | None:
         stamp = self.refresh_cycle_feedback()
         motor_q = np.array([m.feedback.position for m in self.joints])
-        gravity = self.model.motor_gravity(Robot_UR.motor2dh(motor_q), self.gravity_data) * self.gravity_gain
+        gravity = self.arm_models.motor_gravity(Robot_UR.motor2dh(motor_q), self.pendant_connected) * self.gravity_gain
         ff = np.clip(gravity, -self.torque_limits, self.torque_limits)
         p, v = target * Robot_UR.ratio, velocity * Robot_UR.ratio
         if self.phase is not Phase.DRAG:

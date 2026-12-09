@@ -3,11 +3,12 @@
 import numpy as np
 import pinocchio as pin
 
+from dmarm import ARM_MODEL_URDFS
+
 
 # CAD 装配零位对应的控制侧 DH 角，按 J1～J6 排列，单位 rad。
 ASSEMBLY_DH_RAD = np.array((0, -np.pi / 2, 0, -np.pi / 2, 0, 0))
 CAD_LINKS = ("base_link", *(f"DH{i}" for i in range(1, 7)))
-CAD_GRAVITY_GAIN = (1.1, 1.1, 1.1, 1.2, 1.1, 1.1)  # 原 C# 主端各轴的 CAD 重力前馈倍率
 
 
 class Robot_UR:
@@ -94,3 +95,18 @@ class ArmModel:
         transforms, cad_poses = self._link_poses(config, data)
         return Robot_UR(angles, np.array(dq_dh, copy=True), transforms, cad_poses,
                         self._motor_gravity(config, data))
+
+
+class ArmModels:
+    """预加载两种末端装配，每个计算线程独立持有一组模型和计算数据。"""
+
+    def __init__(self, paths=ARM_MODEL_URDFS):
+        self.paths = paths
+        self.models = {attached: ArmModel.from_urdf(path) for attached, path in paths.items()}
+        self.data = {attached: arm.model.createData() for attached, arm in self.models.items()}
+
+    def motor_gravity(self, q, attached):
+        return self.models[attached].motor_gravity(q, self.data[attached])
+
+    def pose(self, q, dq, attached):
+        return self.models[attached].pose(q, dq, self.data[attached])

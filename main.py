@@ -6,7 +6,7 @@ import sys
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from dmarm import PROJECT_DIR
+from dmarm import ARM_MODEL_URDFS, PROJECT_DIR
 from dmarm.canfd.CanConfig import (
     CANFD_CHANNEL_INDEX, CANFD_DEVICE_INDEX, CAN_CYCLE_DELAY_S as CAN_CYCLE_DELAY_S,
     QUERY_TIMEOUT_S, VELOCITY_CALIBRATION_FILE, create_joint_can_bus,
@@ -16,7 +16,7 @@ from dmarm.control.ArmController import ArmController
 from dmarm.control.FreeSpacePredictor import PredictionConfig
 from dmarm.control.FrictionCompensation import FrictionCompensation, FrictionSettings
 from dmarm.control.FrictionTuningLog import FrictionTuningLog
-from dmarm.control.Robot_UR import ArmModel, CAD_GRAVITY_GAIN, Robot_UR
+from dmarm.control.Robot_UR import ArmModels, Robot_UR
 from dmarm.teleop.TeleopLog import TeleopLog
 from dmarm.teleop.SlaveTorque import MasterTorqueEstimator
 from dmarm.teleop.TeleopPublisher import TeleopPublisher
@@ -37,13 +37,13 @@ TELEOP_LOG_ENABLED = True  # 遥操作时等从端开启跟随后自动记录 CS
 POSE_PERIOD_S = 0.10  # 连续读取失能姿态的轮间隔，单位 s
 UI_REFRESH_MS = 10  # 界面快照刷新间隔，单位 ms
 POSE_DISPLAY_MS = 50  # 主从姿态图、关节表、电机反馈及 UDP 统计的显示间隔，单位 ms
-ARM_MODEL_URDF = PROJECT_DIR / "ur_master_arm" / "ur_master_arm.urdf"  # 主从共用的实体模型入口
+ARM_MODEL_PATHS = ARM_MODEL_URDFS  # 按示教器连接状态选用的主端 URDF
 SLAVE_MODEL_OPACITY = 0.40  # 从端模型不透明度，无量纲，0 为全透明，1 为实心
 PYTHON_SWITCH_INTERVAL_S = 0.00025  # 主进程中控制、UDP、日志和界面线程的切换间隔，单位 s
 
 # 按 J1～J6 排列，False 关闭该轴的重力分量，重启主窗生效。
 GRAVITY_AXES = (True, True, True, True, True, True)
-GRAVITY_GAIN = CAD_GRAVITY_GAIN  # J1～J6 的电机侧重力矩倍率，无单位
+GRAVITY_GAIN = (1.0, 1.05, 1.05, 1.1, 1.05, 1.0)  # J1～J6 的电机侧重力补偿系数，无量纲，1.0 表示使用模型原值
 
 VELOCITY_CALIBRATION_ENABLED = True  # 六轴反馈速度 v 的零偏和死区开关，位置差分估速独立运行
 VELOCITY_CALIBRATION_PATH = VELOCITY_CALIBRATION_FILE  # 静止标定脚本写入，主端打开 CAN 时读取
@@ -106,15 +106,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.friction_log_message.connect(self.friction_dialog.show_log_status, QtCore.Qt.QueuedConnection)
         self.friction_log_message.connect(ui.frameLog.appendPlainText, QtCore.Qt.QueuedConnection)
         ui.frictionButton.clicked.connect(self.open_friction_dialog)
-        self.arm_model = ArmModel.from_urdf(ARM_MODEL_URDF)
-        self.display_data = self.arm_model.model.createData()
-        ui.armView.set_model(ARM_MODEL_URDF, self.arm_model.assembly, SLAVE_MODEL_OPACITY)
-        self.last_feedback = None
+        self.arm_models = ArmModels(ARM_MODEL_PATHS)
+        self.set_display_model(False)
         self.display_state = None
         self.worker = None
         self.udp = None
         self.last_session_ids = {}
-        self.displayed_frame = None
         self.displayed_torque = None
         self.torque_estimator = MasterTorqueEstimator(SLAVE_TORQUE_MODEL, angle_start=HYBRID_ANGLE_START_RAD,
                                                       angle_full=HYBRID_ANGLE_FULL_RAD, free_zero=TORQUE_REPLAY_ZERO_NM)
@@ -187,6 +184,15 @@ class MainWindow(QtWidgets.QMainWindow):
     def latest_state(self):
         worker = self.worker
         return worker.latest_state() if worker else None
+
+    def set_display_model(self, attached):
+        self.pendant_connected = attached
+        self.ui.armView.set_model(self.arm_models.paths[attached], self.arm_models.models[attached].assembly,
+                                  SLAVE_MODEL_OPACITY)
+        self.last_feedback = None
+        # 即使从端此时断流，也在下一次刷新时重画对应姿态并更新表格。
+        self.displayed_frame = object()
+        self.ui.armView.master = self.ui.armView.slave = None
 
     def toggle_device(self):
         if self.worker is None:
@@ -378,7 +384,7 @@ class MainWindow(QtWidgets.QMainWindow):
             bus = create_can_bus()
             bus.device.set_force_speed_limits(FORCE_FEEDBACK_SPEED_LIMIT_RAD_S, Robot_UR.ratio)
             controller = ArmController(UR_HOME_RAD, GRAVITY_GAIN, GRAVITY_AXES,
-                                       arm_model=self.arm_model, gravity_data=self.arm_model.model.createData(),
+                                       arm_models=ArmModels(ARM_MODEL_PATHS),
                                        force_stiffness=FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD,
                                        force_damping=FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD,
                                        force_velocity_filter_s=FORCE_FEEDBACK_VELOCITY_FILTER_S,
@@ -419,6 +425,10 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         state, messages = worker.snapshot()
         self.display_state = state
+        alive = worker.is_alive()
+        attached = alive and state.opened and state.pendant_connected
+        if attached != self.pendant_connected:
+            self.set_display_model(attached)
         self.refresh_udp(state)
         self.friction_dialog.update_state(state)
         if messages:
@@ -428,7 +438,6 @@ class MainWindow(QtWidgets.QMainWindow):
             f"周期 {state.cycles} 次 · {state.hz:.1f} Hz  |  {state.message}")
         self.statusBar().showMessage(state.message)
         ui = self.ui
-        alive = worker.is_alive()
         control = alive and state.opened and not worker.listen_only
         ready = control and not state.busy and not state.uncertain and not state.faulted and state.tuning_axis is None
         idle = ready and not state.owned and not state.streaming
@@ -500,7 +509,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def show_feedback(self, motors):
         joints = [fb for _, fb in motors[:6]]
-        model = self.arm_model.pose(*Robot_UR.joint_state(joints), self.display_data) if all(joints) else None
+        model = self.arm_models.pose(*Robot_UR.joint_state(joints), self.pendant_connected) if all(joints) else None
         view = self.ui.armView
         view.master = model
         table = self.ui.anglesTable
@@ -532,7 +541,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def show_slave_frame(self, frame, estimate):
         """显示当前反馈以及同一连续段中最近可用的环境侧外力矩估计。"""
-        model = self.arm_model.pose(frame.q, frame.dq, self.display_data) if frame and frame.has_motion else None
+        model = self.arm_models.pose(frame.q, frame.dq, self.pendant_connected) if frame and frame.has_motion else None
         self.ui.armView.slave = model
         table = self.ui.anglesTable
         for i in range(6):

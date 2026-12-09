@@ -82,10 +82,12 @@ class ArmView(QtWidgets.QOpenGLWidget):
         self.reset_camera()
 
     def set_model(self, urdf_path, assembly, slave_opacity):
-        """主窗在首次显示前指定两端共用的模型和从端不透明度。"""
+        """在下一次绘制时上传当前末端装配的网格。"""
         self.arm = ArmMesh(urdf_path)
+        self.mesh_changed = True
         self.assembly = assembly
         self.slave_opacity = slave_opacity
+        self.update()
 
     def initializeGL(self):
         profile = QtGui.QOpenGLVersionProfile()
@@ -106,7 +108,13 @@ class ArmView(QtWidgets.QOpenGLWidget):
         self.tint_uniform = self.program.uniformLocation("tint")
         self.shaded_uniform = self.program.uniformLocation("shaded")
 
-        # 所有零件只在建立图形上下文时读入。两台臂共用一个静态顶点缓冲，每节单独变换。
+        self.buffer = QtGui.QOpenGLBuffer(QtGui.QOpenGLBuffer.VertexBuffer)
+        self.buffer.create()
+        self.mesh_changed = True
+        self.context().aboutToBeDestroyed.connect(self.release_gl)
+
+    def upload_mesh(self):
+        # 两台臂共用一个静态顶点缓冲，装配切换时一起更新绘制范围和取景包围盒。
         blocks = list(self.arm.vertex_blocks())
         boxes = []
         for block in blocks:
@@ -125,12 +133,10 @@ class ArmView(QtWidgets.QOpenGLWidget):
         self.ranges = ranges[:-3]
         self.grid, self.solid_axes, self.dashed_axes = ranges[-3:]
         data = np.concatenate(blocks)
-        self.buffer = QtGui.QOpenGLBuffer(QtGui.QOpenGLBuffer.VertexBuffer)
-        self.buffer.create()
         self.buffer.bind()
         self.buffer.allocate(sip.voidptr(data.ctypes.data), data.nbytes)
         self.buffer.release()
-        self.context().aboutToBeDestroyed.connect(self.release_gl)
+        self.mesh_changed = False
 
     def release_gl(self):
         self.makeCurrent()
@@ -161,6 +167,8 @@ class ArmView(QtWidgets.QOpenGLWidget):
         return view, projection
 
     def paintGL(self):
+        if self.mesh_changed:
+            self.upload_mesh()
         arms = []
         axes = [(self.assembly[0], WORLD_AXES_M, self.solid_axes)]
         if self.master is not None or self.slave is None:
