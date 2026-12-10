@@ -956,7 +956,7 @@ class Ui_Form1(object):
         self.forceFeedbackButton.setText(_translate("Form1", "开启阻抗力反馈"))
         self.forceFeedbackButton.setToolTip(_translate("Form1", "六轴 MIT 重力补偿开启后，关节位置弹簧与主端本地阻尼合成阻抗力矩。启用预测补偿时使用修正后的弹簧。各轴限幅后，CAN 收发端按反馈能量预算限制顺运动方向的输出。"))
         self.torqueReplayButton.setText(_translate("Form1", "开启混合力反馈"))
-        self.torqueReplayButton.setToolTip(_translate("Form1", "按各轴原始目标与从端实测角差，在外力矩回放和原始目标弹簧之间混合。回放顺着手运动且原始跟踪偏差缩小时减力。CAN 收发端逐轮核算反馈能量。估计换段或过期会撤力。"))
+        self.torqueReplayButton.setToolTip(_translate("Form1", "按各轴原始目标与从端实测角差混合外力矩回放和阻抗。启用自由空间预测时，阻抗使用预测补偿后的弹簧和主端本地阻尼。回放顺着手运动且原始跟踪偏差缩小时减力。CAN 收发端逐轮核算反馈能量。估计换段或过期会撤力。"))
         self.clearButton.setText(_translate("Form1", "整臂清错"))
         self.enableButton.setText(_translate("Form1", "整臂使能"))
         self.disableButton.setText(_translate("Form1", "整臂失能"))

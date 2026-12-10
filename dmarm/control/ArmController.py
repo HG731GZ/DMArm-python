@@ -149,15 +149,18 @@ class ArmController:
         return np.clip(joint_torque, -self.force_limit, self.force_limit) / Robot_UR.ratio
 
     def hybrid_feedback(self, estimate, feedback):
-        """用同一估计源帧的原始目标给出关节侧候选，主端速度取本地 CAN 采样。"""
+        """按估计源帧角差混合回放与阻抗，启用预测时取本控制拍的补偿阻抗。"""
         external_torque = estimate.values
         excess = np.maximum(np.abs(external_torque) - self.replay_deadband, 0.0)
         replay = np.sign(external_torque) * np.minimum(excess * self.replay_gain, self.force_limit)
         tracking = estimate.tracking
         error = np.asarray(tracking.error)
         velocity = Robot_UR.joint_velocity(feedback)
-        impedance = np.clip(-self.force_stiffness * error - self.force_damping * velocity,
-                            -self.force_limit, self.force_limit)
+        if self.force_prediction_enabled:
+            impedance = self.prediction_observation.weighted_torque
+        else:
+            impedance = np.clip(-self.force_stiffness * error - self.force_damping * velocity,
+                                -self.force_limit, self.force_limit)
         unloading = (replay * velocity > 0) & (error * tracking.error_rate < 0)
         release = np.where(unloading, self.replay_release_gain, 1.0)
         weight = np.asarray(tracking.weight)

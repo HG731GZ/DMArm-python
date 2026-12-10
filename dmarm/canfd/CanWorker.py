@@ -454,6 +454,7 @@ class CanWorker(Thread):
         if ctl is not None:
             self.update_velocity_observation(link, frame, self.joint_sample, self.force_feedback_max_age)
             if (estimate is not None and self.joint_sample is not None and self.slave_allows_force_feedback(frame)
+                    and (not ctl.force_prediction_enabled or ctl.prediction_observation is not None)
                     and perf_counter() - self.joint_sample.oldest_at <= self.force_feedback_max_age):
                 self.hybrid = ctl.hybrid_feedback(estimate, self.joint_sample.feedback)
         force_torque = self.force_feedback_torque(link, frame, estimate)
@@ -704,10 +705,9 @@ class CanWorker(Thread):
     def can_reflect_force(self, state, mode, frame, estimate):
         if frame is None or not self.slave_allows_force_feedback(frame):
             return False
-        if mode is ForceMode.REPLAY:
-            source_ready = estimate is not None
-        else:
-            source_ready = not state.force_prediction_enabled or state.prediction is not None
+        if state.force_prediction_enabled and state.prediction is None:
+            return False
+        source_ready = mode is not ForceMode.REPLAY or estimate is not None
         return (source_ready and state.opened and state.streaming and state.gravity and state.coherent
                 and not state.uncertain and not state.faulted
                 and state.joint_sample_at > 0 and perf_counter() - state.joint_sample_at <= self.force_feedback_max_age
@@ -720,7 +720,9 @@ class CanWorker(Thread):
             self.report(f"从端未开启跟随，无法开启{mode.value}")
             return
         if link is not self.slave_link or not self.can_reflect_force(self.state, mode, frame, estimate):
-            source = "有效的从端外力矩估计" if mode is ForceMode.REPLAY else "新鲜的从端运动反馈（启用预测时须完成初始化）"
+            source = "有效的从端外力矩估计" if mode is ForceMode.REPLAY else "新鲜的从端运动反馈"
+            if self.controller is not None and self.controller.force_prediction_enabled:
+                source += "及已就绪的自由空间预测"
             self.report(f"开启{mode.value}需要六轴 MIT 使能、重力补偿、新鲜主端反馈及{source}")
             return
         link.watch_overspeed(self.bus.latest.overspeed_generation)
@@ -747,14 +749,14 @@ class CanWorker(Thread):
             self.clear_force_feedback("从端已退出跟随")
         elif sample is None or perf_counter() - sample.oldest_at > self.force_feedback_max_age:
             self.clear_force_feedback("主端六轴反馈缺失或已过期")
+        elif self.controller.force_prediction_enabled and self.controller.prediction_observation is None:
+            self.clear_force_feedback("主端发布已结束或预测会话未就绪")
         elif self.force_mode is ForceMode.REPLAY:
             if self.hybrid is not None and estimate.segment == self.force_segment:
                 return self.hybrid.torque / Robot_UR.ratio
             self.clear_force_feedback("从端外力矩估计中断或已过期")
         elif frame.generation != self.force_segment:
             self.clear_force_feedback("从端反馈已切换连续段")
-        elif self.controller.force_prediction_enabled and self.controller.prediction_observation is None:
-            self.clear_force_feedback("主端发布已结束或预测会话未就绪")
         else:
             return self.controller.impedance_torque(sample.feedback, frame.q)
         return None
