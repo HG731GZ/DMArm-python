@@ -107,7 +107,7 @@ class CanWorker(Thread):
     managed_name = "六轴和夹钳"
 
     def __init__(self, bus, listen_only, speed_limit, pose_period, *, queued_cycles, force_feedback_max_age, friction,
-                 limits_warning, friction_log=None,
+                 limits_warning, friction_log=None, feedback_energy_limit_enabled=True,
                  force_requires_slave_follow=True, controller=None, slave_link=None):
         super().__init__(name="DMArm-Control")
         self.bus = bus
@@ -119,6 +119,7 @@ class CanWorker(Thread):
         if not isfinite(force_feedback_max_age) or force_feedback_max_age <= 0:
             raise ValueError("力反馈六轴采样时限须为正的有限秒数")
         self.force_feedback_max_age = force_feedback_max_age
+        self.feedback_energy_limit_enabled = feedback_energy_limit_enabled
         self.remote_link = None
         self.remote_action = ""
         self.remote_frame = None
@@ -438,7 +439,7 @@ class CanWorker(Thread):
         codes = tuple(motors[n].feedback_target_code(base, total, limit)
                       for n, base, total, limit in zip(JOINTS, base_codes, candidate, ctl.force_limit))
         port = FeedbackPort(base_codes, ctl.feedback_energy_capacity, estimate.tick_us if hybrid_port else 0,
-                            valid_until, codes if shadow else None)
+                            valid_until, codes if shadow else None, limit_enabled=self.feedback_energy_limit_enabled)
         return port, codes
 
     def cycle(self, *, include_friction=True):

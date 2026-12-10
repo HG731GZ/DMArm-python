@@ -13,6 +13,7 @@ class FeedbackPort(NamedTuple):
     estimate_tick_us: int  # 混合反馈所用推理拍，独立阻抗模式取 0
     valid_until: float
     shadow_codes: tuple | None = None  # 关反馈时的候选总力矩码，仅供影子端口结算
+    limit_enabled: bool = True  # 关闭限幅时仍按完整反馈分量结算
 
 
 class EnergyObservation(NamedTuple):
@@ -76,14 +77,16 @@ class FeedbackEnergy:
         if not all(map(isfinite, powers)) or horizon <= 0:
             raise ZlgError("反馈能量端口的实测速率无效或该批输入已过期")
         positive_j = sum(max(power, 0.0) for power in powers) * horizon
-        scale = min(1.0, max(0.0, self.balance) / positive_j) if positive_j > 0 else float(self.balance >= 0)
+        scale = 1.0
+        if port.limit_enabled:
+            scale = min(1.0, max(0.0, self.balance) / positive_j) if positive_j > 0 else float(self.balance >= 0)
         guarded = list(frames)
         effective, totals = [], []
         for i, (motor, base, delta, power) in enumerate(zip(motors, port.base_codes, deltas, powers)):
             if power > 0:
                 delta = int(delta * scale)  # 向补偿基准码取整，不因量化超支
-            elif power == 0 and self.balance < 0:
-                delta = 0  # 已有透支时，零速样本不能继续发出可能推手的静态力矩
+            elif port.limit_enabled and power == 0 and self.balance < 0:
+                delta = 0  # 已有透支时，零速样本撤去静态反馈
             code = base + delta
             if port.shadow_codes is None and delta != deltas[i]:
                 can_id, data = frames[i]

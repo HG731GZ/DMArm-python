@@ -55,7 +55,7 @@ FRICTION_RISE_TIME_S = 0.020  # 助力上升一个 Tₛ 所需的最短时间，
 FRICTION_TUNING_STEP_NM = (0.03, 0.03, 0.03, 0.01, 0.01, 0.01)  # J1～J6 窗口力矩调节步长，单位 N·m
 
 FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW = True  # True 时从端 teleop_state 为 0 会关闭力反馈并禁用按钮
-FORCE_FEEDBACK_SPEED_LIMIT_RAD_S = (1.0, 1.0, 1.0, 2.0, 2.0, 2.0)  # 重力补偿加力反馈时 J1～J6 的关节速率上限，单位 rad/s
+FORCE_FEEDBACK_SPEED_LIMIT_RAD_S = (1.0, 1.0, 1.0, 2.0, 2.0, 3.0)  # 重力补偿加力反馈时 J1～J6 的关节速率上限，单位 rad/s
 # J1～J6 反馈先合成弹簧和阻尼，再按关节侧上限限幅。
 FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD = (40.0, 40.0, 40.0, 15.0, 15.0, 15.0)  # 关节刚度，单位 N·m/rad
 FORCE_FEEDBACK_DAMPING_NM_S_PER_RAD = (0.10, 0.10, 0.10, 0.05, 0.05, 0.05)  # 主端本地阻尼，力矩为负系数乘实测关节速度，单位 N·m·s/rad
@@ -71,6 +71,7 @@ TORQUE_REPLAY_GAIN = (6 / 24, 6 / 32, 6 / 24, 2 / 12, 2 / 12, 2 / 12)  # 主从�
 HYBRID_ANGLE_START_RAD = (0.042822993, 0.026934183, 0.046808408, 0.021116972, 0.024115957, 0.029742639)
 HYBRID_ANGLE_FULL_RAD = (0.062019628, 0.077006816, 0.063842319, 0.047292060, 0.046217850, 0.047010011)
 HYBRID_RELEASE_GAIN = 0.5  # 回放对主端做正功且原始目标跟踪偏差缩小时保留的回放比例，1 表示完整保留
+FEEDBACK_ENERGY_LIMIT_ENABLED = False  # True 开启反馈能量限幅，False 仅记录能量收支；重启主端生效
 # 主端反馈端口的最大可回送储能，单位 J。初始为零，上限取六轴弹簧在各自过渡起点的总势能。
 FEEDBACK_ENERGY_CAPACITY_J = sum(0.5 * k * e**2 for k, e in
                                  zip(FORCE_FEEDBACK_STIFFNESS_NM_PER_RAD, HYBRID_ANGLE_START_RAD))
@@ -404,6 +405,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 pose_period=POSE_PERIOD_S, queued_cycles=CANFD_USE_TX_QUEUE,
                 friction=friction, friction_log=self.friction_log,
                 force_feedback_max_age=FORCE_FEEDBACK_MAX_AGE_S,
+                feedback_energy_limit_enabled=FEEDBACK_ENERGY_LIMIT_ENABLED,
                 force_requires_slave_follow=FORCE_FEEDBACK_REQUIRES_SLAVE_FOLLOW,
                 controller=controller, slave_link=self.udp, limits_warning=self.limits_warning.emit,
             )
